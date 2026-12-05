@@ -7,7 +7,6 @@ use kiss3d::resource::vertex_index::VertexIndex;
 use crate::erosion_view::ErosionDraw;
 use crate::helpers;
 use crate::hydro_erosion;
-use crate::stream_power::STREAM_POWER_ITERS;
 use crate::worldgen_pipeline::HexWorldPipelineRenderStruct;
 
 const HEIGHT_RAMP_TEX: &str = "hex_height_ramp";
@@ -784,28 +783,24 @@ pub async fn render_hex_pipeline(pipeline: &HexWorldPipelineRenderStruct) {
                     *view.borrow_mut() = open_view(&mut scene, render_mode, pipeline, &height_material);
                 }
                 WindowEvent::Key(Key::E, Action::Press, _) => erode = !erode,
-                WindowEvent::Key(Key::Space, Action::Press, _) => erosion.advance(),
+                WindowEvent::Key(Key::Space, Action::Press, _) => erosion.terrain_copy.step(),
                 WindowEvent::Key(Key::H, Action::Press, _) => draw.toggle_source(),
                 _ => {}
             }
         }
         if erode {
-            erosion.advance();
+            erosion.terrain_copy.step();
         }
         draw.set_latest_slot(erosion.terrain_copy.latest_slot());
         let mode = if draw.showing_erosion() { "erosion" } else { "noise" };
-        let steps = if erosion.stream.done() {
-            format!("steps {}  {mode}", erosion.terrain_copy.steps)
-        } else {
-            format!("stream power {}/{STREAM_POWER_ITERS}  {mode}", erosion.stream.iter)
-        };
+        let steps = format!("steps {}  {mode}", erosion.terrain_copy.steps);
         window.draw_text(&steps, Vec2::new(16.0, 16.0), HOVER_TEXT_SCALE, &font, WHITE);
         if let Some(cell) = view.borrow().hover_cell {
             let rot = view.borrow().rig.rotation();
             let boundary = hex_boundary(pipeline, cell, rot);
             window.draw_polyline(&boundary);
             let erosion_on = draw.showing_erosion();
-            let key = (cell, erosion.terrain_copy.steps + erosion.stream.iter as u32, erosion_on);
+            let key = (cell, erosion.terrain_copy.steps, erosion_on);
             if key != hover_key {
                 hover_height = if erosion_on {
                     erosion

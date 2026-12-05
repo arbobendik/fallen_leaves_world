@@ -3,7 +3,6 @@ use wgpu::util::DeviceExt;
 
 #[allow(unused_imports)]
 use crate::helpers::{dot_vec3, edge_tangent, read_pos_xyz, scale_vec3, sub_vec3, tangent_basis};
-use crate::stream_power::StreamPower;
 use crate::worldgen_pipeline::HexWorldPipelineRenderStruct;
 
 const MISSING_SLOT: u32 = u32::MAX;
@@ -37,8 +36,6 @@ pub struct ErosionBuffers {
     pub pipe_length: wgpu::Buffer,
     pub state: [ErosionStateBuffers; 2],
     pub terrain_copy: TerrainCopy,
-    pub stream: StreamPower,
-    host: ErosionHost,
 }
 
 pub struct TerrainCopy {
@@ -115,12 +112,6 @@ pub fn create_erosion_buffers(pipeline: &HexWorldPipelineRenderStruct) -> Erosio
         host.terrain.len() as u32,
         pipeline.water_lvl as f32,
     );
-    let stream = StreamPower::new(
-        &host.terrain,
-        pipeline.water_lvl as f32,
-        pipeline.world_height,
-        pipeline.ws,
-    );
     let mut buffers = ErosionBuffers {
         neighbor_ids,
         neighbor_cnt,
@@ -128,8 +119,6 @@ pub fn create_erosion_buffers(pipeline: &HexWorldPipelineRenderStruct) -> Erosio
         pipe_length,
         state,
         terrain_copy,
-        stream,
-        host,
     };
     check_terrain_copy(device, &context.queue, &buffers);
     // check writes slot 1;; the loaded terrain stays in slot 0 and that is what we draw
@@ -139,26 +128,6 @@ pub fn create_erosion_buffers(pipeline: &HexWorldPipelineRenderStruct) -> Erosio
         panic!("erosion shader: {err}");
     }
     buffers
-}
-
-impl ErosionBuffers {
-    // stage 1 runs the stream power pass one iteration per call and shows it in the read slot;; stage 2 the pipe erosion
-    pub fn advance(&mut self) {
-        if self.stream.done() {
-            return self.terrain_copy.step();
-        }
-        let host = &mut self.host;
-        self.stream.step(
-            &mut host.terrain,
-            &host.neighbor_ids,
-            &host.reverse_slot,
-            &host.pipe_length,
-        );
-        let cells = &self.terrain_copy.cells[self.terrain_copy.read_slot];
-        Context::get()
-            .queue
-            .write_buffer(cells, 0, pod_bytes(&pack_cells(host)));
-    }
 }
 
 // shader module: compiled wgsl
