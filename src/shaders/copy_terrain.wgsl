@@ -1,7 +1,7 @@
 // one thread per cell;; workgroup 64 = COPY_WORKGROUP
-// group 0: 0 reads cells;; 1 writes cells;; 2 reads neighbor ids;; 3 reads chords;; 4 reads tangents
+// group 0: 0 reads cells;; 1 writes cells;; 2 reads neighbor ids;; 3 reads chords
 // cell = terrain b, water d, sediment s, hardness R, flux f[6]
-// edge = neighbor id, chord l_i;; tangent û_i is the vec2 at the same index
+// edge = neighbor id, chord l_i
 // the back slot is whichever of the neighbor's edges names this cell
 // -1 neighbor slot is empty
 // thermal reads source terrain;; erosion delta is applied on top of that
@@ -19,11 +19,11 @@
 // cell_area = A_cell = hex_area_factor * mean_chord^2;; hex_area_factor = sqrt(3)/2
 // volume_delta = ΔV = time_step * (incoming_sum - outgoing_sum)
 // water_after_flow = d2 = max(0, d1 + volume_delta / cell_area)
-// flow = ΔW = sum (f_out - f_in) * tangent;; paper velocity is this flux, not flux / depth
+// throughput = Q = (incoming_sum + outgoing_sum) / 2;; a scalar, so flow split over a ridge still counts
 // sin_tilt = sin α = steepest |b - b_i| / sqrt((b - b_i)^2 + l_i^2)
 // shallow_factor = l_max(d1);; 0 when d <= 0 or d >= depth_limit;; else (depth_limit - d) / depth_limit
 // depth_limit = K_dmax = 10;; carry_scale = K_c = 1;; paper table;; deep water deposits
-// capacity = C = K_c * sin α * |ΔW| * l_max(d1);; 0 at or below sea_level so the groove stops at the coast
+// capacity = C = K_c * sin α * DISCHARGE_K * sqrt(Q) * l_max(d1);; 0 at or below sea_level so the groove stops at the coast
 // dissolve Δm = min(d1, b - sea_level, time_step * hardness * dissolve_rate * (C - s));; dissolve_rate = K_s = 0.5
 // deposit Δm = time_step * deposit_rate * (s - C);; deposit_rate = K_d = 1;; clamped to s and d2;; below sea_level also to sea_level - SHELF_DEPTH - b
 // hardness softens only on deposit: max(hardness_floor, R - time_step * soften_rate * dissolve_rate * (s - C))
@@ -42,6 +42,8 @@ const pipe_cross_section: f32 = 20.0;
 const gravity: f32 = 9.81;
 const hex_area_factor: f32 = 0.866025403784;
 const carry_scale: f32 = 1.0;
+// chosen from ws 500, 1000 step renders: 0.79 left channels too thin, 2.4 wore the crests down
+const DISCHARGE_K: f32 = 1.4;
 const depth_limit: f32 = 10.0;
 const dissolve_rate: f32 = 0.5;
 const deposit_rate: f32 = 1.0;
@@ -98,7 +100,6 @@ struct Slump {
 @group(0) @binding(1) var<storage, read_write> dst_cells: array<Cell>;
 @group(0) @binding(2) var<storage, read> neighbor_ids: array<i32>;
 @group(0) @binding(3) var<storage, read> pipe_length: array<f32>;
-@group(0) @binding(4) var<storage, read> pipe_tangent: array<vec2<f32>>;
 
 struct Levels {
     sea_level: f32,
@@ -114,10 +115,6 @@ fn edge_at(index: u32) -> Edge {
     edge.neighbor = neighbor_ids[index];
     edge.chord = pipe_length[index];
     return edge;
-}
-
-fn edge_dir(index: u32) -> vec2<f32> {
-    return pipe_tangent[index];
 }
 
 fn water_after_rain(water: f32) -> f32 {
@@ -219,10 +216,8 @@ fn local_step(cell: u32) -> LocalStep {
     let pipes = pipes_of(cell);
     let water_step = water_after_rain(src_cells[cell].water);
     var incoming_sum = 0.0;
-    var incoming: array<f32, 6>;
     for (var slot = 0u; slot < 6u; slot++) {
-        incoming[slot] = incoming_flux(cell, slot);
-        incoming_sum += incoming[slot];
+        incoming_sum += incoming_flux(cell, slot);
     }
     var water_after_flow = water_step;
     if (pipes.cell_area > 0.0) {
@@ -230,16 +225,7 @@ fn local_step(cell: u32) -> LocalStep {
         water_after_flow = max(0.0, water_step + volume_delta / pipes.cell_area);
     }
 
-    var flow = vec2<f32>(0.0);
-    for (var slot = 0u; slot < 6u; slot++) {
-        let edge = edge_at(cell * 6u + slot);
-        if (edge.neighbor < 0 || edge.chord <= 0.0) {
-            continue;
-        }
-        flow += (pipes.flux[slot] - incoming[slot]) * edge_dir(cell * 6u + slot);
-    }
-    let velocity = flow;
-    var capacity = carry_scale * sin_tilt(cell) * length(velocity) * shallow_factor(water_step);
+    var capacity = carry_scale * sin_tilt(cell) * DISCHARGE_K * sqrt(0.5 * (incoming_sum + pipes.flux_sum)) * shallow_factor(water_step);
     if (src_cells[cell].terrain <= levels.sea_level) {
         capacity = 0.0;
     }
