@@ -32,7 +32,6 @@ pub struct ErosionBuffers {
     pub neighbor_cnt: wgpu::Buffer,
     pub reverse_slot: wgpu::Buffer,
     pub pipe_length: wgpu::Buffer,
-    pub pipe_tangent: wgpu::Buffer,
     pub state: [ErosionStateBuffers; 2],
     pub terrain_copy: TerrainCopy,
 }
@@ -55,7 +54,6 @@ struct ErosionHost {
     neighbor_cnt: Vec<u32>,
     reverse_slot: Vec<u32>,
     pipe_length: Vec<f32>,
-    pipe_tangent: Vec<f32>,
     terrain: Vec<f32>,
     water: Vec<f32>,
     sediment: Vec<f32>,
@@ -96,12 +94,6 @@ pub fn create_erosion_buffers(pipeline: &HexWorldPipelineRenderStruct) -> Erosio
         &host.pipe_length,
         static_usage,
     );
-    let pipe_tangent = upload(
-        device,
-        "erosion_pipe_tangent",
-        &host.pipe_tangent,
-        static_usage,
-    );
     let cell_usage = static_usage | wgpu::BufferUsages::COPY_SRC;
     let cells = [
         upload(device, "erosion_cells_a", &pack_cells(&host), cell_usage),
@@ -113,7 +105,6 @@ pub fn create_erosion_buffers(pipeline: &HexWorldPipelineRenderStruct) -> Erosio
         cells,
         &neighbor_ids,
         &pipe_length,
-        &pipe_tangent,
         host.terrain.len() as u32,
         pipeline.water_lvl as f32,
     );
@@ -122,7 +113,6 @@ pub fn create_erosion_buffers(pipeline: &HexWorldPipelineRenderStruct) -> Erosio
         neighbor_cnt,
         reverse_slot,
         pipe_length,
-        pipe_tangent,
         state,
         terrain_copy,
     };
@@ -146,7 +136,6 @@ impl TerrainCopy {
         cells: [wgpu::Buffer; 2],
         neighbor_ids: &wgpu::Buffer,
         pipe_length: &wgpu::Buffer,
-        pipe_tangent: &wgpu::Buffer,
         cell_count: u32,
         sea_level: f32,
     ) -> Self {
@@ -160,14 +149,12 @@ impl TerrainCopy {
             // 1 -> dst cells
             // 2 -> neighbor ids
             // 3 -> pipe lengths
-            // 4 -> pipe tangents
             // 5 -> sea level
             entries: &[
                 storage_entry(0, true),
                 storage_entry(1, false),
                 storage_entry(2, true),
                 storage_entry(3, true),
-                storage_entry(4, true),
                 uniform_entry(5),
             ],
         });
@@ -210,10 +197,6 @@ impl TerrainCopy {
                     wgpu::BindGroupEntry {
                         binding: 3,
                         resource: pipe_length.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: pipe_tangent.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 5,
@@ -470,7 +453,6 @@ fn build_erosion_host(pipeline: &HexWorldPipelineRenderStruct) -> ErosionHost {
 
     let mut reverse_slot = vec![MISSING_SLOT; n * 6];
     let mut pipe_length = vec![0.0; n * 6];
-    let mut pipe_tangent = vec![0.0; n * 6 * 2];
     for curr_idx in 0..n {
         let cnt = pipeline.neighbor_cnt[curr_idx] as usize;
         let center = read_pos_xyz(&pipeline.cell_unit_sphere_pos, curr_idx as i32);
@@ -487,12 +469,10 @@ fn build_erosion_host(pipeline: &HexWorldPipelineRenderStruct) -> ErosionHost {
                 continue;
             };
             let neighbor = read_pos_xyz(&pipeline.cell_unit_sphere_pos, nb as i32);
-            let (length, tangent) = edge_tangent(center, neighbor, tx, ty);
+            let (length, _) = edge_tangent(center, neighbor, tx, ty);
             let target_idx = curr_idx * 6 + slot;
             reverse_slot[target_idx] = back as u32;
             pipe_length[target_idx] = length;
-            pipe_tangent[target_idx * 2] = tangent[0];
-            pipe_tangent[target_idx * 2 + 1] = tangent[1];
         }
     }
     // store chords in cell edges;; 1 is the mean spacing, matching the A=1 g=1 stand-ins
@@ -524,7 +504,6 @@ fn build_erosion_host(pipeline: &HexWorldPipelineRenderStruct) -> ErosionHost {
         neighbor_cnt: pipeline.neighbor_cnt.iter().map(|c| *c as u32).collect(),
         reverse_slot,
         pipe_length,
-        pipe_tangent,
         terrain,
         water,
         sediment: vec![0.0; n],
