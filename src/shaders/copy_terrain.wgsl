@@ -12,7 +12,7 @@
 // water_step = d1 = d + time_step * rain_rate * rain_scale
 // time_step = Δt = 0.02;; rain_rate = r;; rain_scale = K_r;; paper table
 // height_delta = Δh^i = (b + d1) - (b_i + d1_i);; terrain = b;; chord = l_i in cell edges, 1 is the mean spacing
-// only the steepest downhill neighbor gets a pipe;; the other five stay dry so the sheet becomes a groove
+// every neighbor gets a pipe;; flux follows each drop so a channel is as wide as its floor
 // flux = f = outflow_scale * max(0, f + time_step * pipe_cross_section * gravity * height_delta / chord)
 // pipe_cross_section = A = 20;; gravity = g = 9.81;; paper table
 // outflow_scale = K = min(1, d1 * cell_area / (time_step * flux_sum));; 1 when nothing flows
@@ -24,8 +24,8 @@
 // shallow_factor = l_max(d1);; 0 when d <= 0 or d >= depth_limit;; else (depth_limit - d) / depth_limit
 // depth_limit = K_dmax = 10;; carry_scale = K_c = 1;; paper table;; deep water deposits
 // capacity = C = K_c * sin α * |ΔW| * l_max(d1);; 0 at or below sea_level so the groove stops at the coast
-// dissolve Δm = min(d1, time_step * hardness * dissolve_rate * (C - s));; dissolve_rate = K_s = 0.5
-// deposit Δm = time_step * deposit_rate * (s - C);; deposit_rate = K_d = 1;; clamped to s and d2
+// dissolve Δm = min(d1, b - sea_level, time_step * hardness * dissolve_rate * (C - s));; dissolve_rate = K_s = 0.5
+// deposit Δm = time_step * deposit_rate * (s - C);; deposit_rate = K_d = 1;; clamped to s and d2;; below sea_level also to sea_level - SHELF_DEPTH - b
 // hardness softens only on deposit: max(hardness_floor, R - time_step * soften_rate * dissolve_rate * (s - C))
 // hardness_floor = R_min;; soften_rate = K_h = 5
 // leave = min(1, flux_sum * time_step / (d1 * cell_area));; the sediment goes with the water that leaves
@@ -51,6 +51,8 @@ const evaporate_rate: f32 = 0.015;
 const talus_coeff: f32 = 0.8;
 const talus_bias: f32 = 0.1;
 const thermal_rate: f32 = 0.15;
+// waves keep sediment out of the top of the sea;; the ramp draws any b < sea_level as sea, 1 keeps filled shelf clear of 200 and f32 noise
+const SHELF_DEPTH: f32 = 1.0;
 
 struct Cell {
     terrain: f32,
@@ -78,10 +80,10 @@ struct LocalStep {
     water: f32,
     sediment: f32,
     hardness: f32,
-    velocity: vec2<f32>,
     mean_chord: f32,
     outflow_fraction: f32,
     flux: array<f32, 6>,
+    flux_sum: f32,
 }
 
 struct Slump {
@@ -126,8 +128,7 @@ fn pipes_of(cell: u32) -> Pipes {
     let water_step = water_after_rain(src_cells[cell].water);
     var chord_sum = 0.0;
     var edge_count = 0u;
-    var best_slot = 0u;
-    var best_drop = 0.0;
+    var unscaled_sum = 0.0;
     for (var slot = 0u; slot < 6u; slot++) {
         out.flux[slot] = 0.0;
         let edge = edge_at(slot_base + slot);
@@ -139,19 +140,11 @@ fn pipes_of(cell: u32) -> Pipes {
         let neighbor = u32(edge.neighbor);
         let neighbor_water_step = water_after_rain(src_cells[neighbor].water);
         let height_delta = (terrain + water_step) - (src_cells[neighbor].terrain + neighbor_water_step);
-        if (height_delta > best_drop) {
-            best_drop = height_delta;
-            best_slot = slot;
-        }
-    }
-    var unscaled_sum = 0.0;
-    if (best_drop > 0.0) {
-        let edge = edge_at(slot_base + best_slot);
-        out.flux[best_slot] = max(
+        out.flux[slot] = max(
             0.0,
-            src_cells[cell].flux[best_slot] + time_step * pipe_cross_section * gravity * best_drop / edge.chord,
+            src_cells[cell].flux[slot] + time_step * pipe_cross_section * gravity * height_delta / edge.chord,
         );
-        unscaled_sum = out.flux[best_slot];
+        unscaled_sum += out.flux[slot];
     }
 
     var cell_area = 0.0;
@@ -260,7 +253,7 @@ fn local_step(cell: u32) -> LocalStep {
     var hardness_step = src_cells[cell].hardness;
     if (sediment_step < capacity) {
         let dissolve = min(
-            water_step,
+            min(water_step, terrain_step - levels.sea_level),
             time_step * hardness_step * dissolve_rate * (capacity - sediment_step),
         );
         terrain_step -= dissolve;
@@ -269,6 +262,9 @@ fn local_step(cell: u32) -> LocalStep {
     } else if (sediment_step > capacity) {
         var deposit = time_step * deposit_rate * (sediment_step - capacity);
         deposit = min(deposit, min(sediment_step, water_final));
+        if (terrain_step <= levels.sea_level) {
+            deposit = min(deposit, max(0.0, levels.sea_level - SHELF_DEPTH - terrain_step));
+        }
         terrain_step += deposit;
         sediment_step -= deposit;
         water_final -= deposit;
@@ -283,37 +279,15 @@ fn local_step(cell: u32) -> LocalStep {
     step.water = water_final;
     step.sediment = sediment_step;
     step.hardness = hardness_step;
-    step.velocity = velocity;
     step.mean_chord = pipes.mean_chord;
     step.outflow_fraction = outflow_fraction;
     step.flux = pipes.flux;
+    step.flux_sum = pipes.flux_sum;
     return step;
 }
 
 fn leave_fraction(step: LocalStep) -> f32 {
     return step.outflow_fraction;
-}
-
-fn downwind_slot(cell: u32, velocity: vec2<f32>) -> i32 {
-    let speed = length(velocity);
-    if (speed <= 0.0) {
-        return -1;
-    }
-    let direction = velocity / speed;
-    var best_slot = -1;
-    var best_align = 0.0;
-    for (var slot = 0u; slot < 6u; slot++) {
-        let edge = edge_at(cell * 6u + slot);
-        if (edge.neighbor < 0) {
-            continue;
-        }
-        let align = dot(edge_dir(cell * 6u + slot), direction);
-        if (align > best_align) {
-            best_align = align;
-            best_slot = i32(slot);
-        }
-    }
-    return best_slot;
 }
 
 fn gathered_sediment(cell: u32, mine: LocalStep) -> f32 {
@@ -329,10 +303,7 @@ fn gathered_sediment(cell: u32, mine: LocalStep) -> f32 {
         if (leave <= 0.0) {
             continue;
         }
-        let aimed = downwind_slot(neighbor, theirs.velocity);
-        if (aimed >= 0 && edge_at(neighbor * 6u + u32(aimed)).neighbor == i32(cell)) {
-            gathered += leave * theirs.sediment;
-        }
+        gathered += leave * theirs.sediment * theirs.flux[reverse_slot(cell, neighbor)] / theirs.flux_sum;
     }
     return gathered;
 }
