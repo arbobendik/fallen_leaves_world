@@ -170,13 +170,24 @@ fn calculate_spot_attenuation(
     return angular_attenuation * angular_attenuation * dist_attenuation;
 }
 
+// unit sphere rise per height unit above sea;; mean chord 0.0024 / p90 land slope 13.8 per chord, so p90 slopes stand at 45 degrees
+const EXAGGERATION: f32 = 0.000174;
+
+fn surface_height(tex_coord: vec2<f32>) -> f32 {
+    let cell = u32(tex_coord.y);
+    if (frame.show_erosion != 0u && cell < arrayLength(&cells_a)) {
+        return select(cells_a[cell].terrain, cells_b[cell].terrain, frame.latest_slot == 1u);
+    }
+    return tex_coord.x * frame.world_height;
+}
+
 // vert shader
 
 @vertex
 fn vs_main(vertex: VertexInput) -> VertexOutput {
     var out: VertexOutput;
 
-    let scaled_pos = object.scale * vertex.position;
+    let scaled_pos = object.scale * (vertex.position * (1.0 + EXAGGERATION * max(surface_height(vertex.tex_coord) - frame.water_frac * frame.world_height, 0.0)));
     let world_pos = object.transform * vec4<f32>(scaled_pos, 1.0);
 
     out.clip_position = frame.proj * frame.view * world_pos;
@@ -274,7 +285,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // clamp roughness prevents artifacts
     roughness = clamp(roughness, 0.04, 1.0);
 
-    var N = normalize(in.world_normal);
+    var N = normalize(cross(dpdx(in.world_pos), dpdy(in.world_pos)));
+    N = N * sign(dot(N, in.world_pos));
 
     if object.has_normal_map > 0.5 {
         let normal_sample = textureSample(t_normal, s_normal, in.tex_coord).rgb;
