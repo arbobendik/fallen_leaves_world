@@ -141,6 +141,10 @@ pub fn create_erosion_buffers(pipeline: &HexWorldPipelineRenderStruct) -> Erosio
 
 impl ErosionBuffers {
     // stage 1 runs the stream power pass one iteration per call and shows it in the read slot;; stage 2 the pipe erosion
+    pub fn terrain_max(&self) -> f32 {
+        self.host.terrain.iter().cloned().fold(f32::MIN, f32::max)
+    }
+
     pub fn advance(&mut self) {
         if self.stream.done() {
             return self.terrain_copy.step();

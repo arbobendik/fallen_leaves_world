@@ -309,12 +309,12 @@ fn sample_stops(stops: &[(f32, [u8; 3])], t: f32) -> [u8; 3] {
 // palette is relative per world: land spans sea level to the highest initial cell, the sea fades
 // exponentially over the depth of its shallowest tenth;; stops sampled from the orbis multiplex
 // hydraulic erosion timelapse (youtube wsUNV1B81aQ)
-fn height_ramp_image(pipeline: &HexWorldPipelineRenderStruct) -> DynamicImage {
+fn height_ramp_image(pipeline: &HexWorldPipelineRenderStruct, land_top: f32) -> DynamicImage {
     let sea = pipeline.water_lvl as f32;
     let mut heights = pipeline.global_noise_data[pipeline.n as usize..].to_vec();
     heights.sort_by(f32::total_cmp);
     let sea_glow = sea - heights[heights.partition_point(|h| *h <= sea) * 9 / 10];
-    let land_span = (heights[heights.len() - 1] - sea).max(1.0e-5);
+    let land_span = (heights[heights.len() - 1].max(land_top) - sea).max(1.0e-5);
     let deep = [26u8, 19, 63];
     let shallow = [122u8, 207, 218];
     let land = [
@@ -597,7 +597,7 @@ fn spawn_hex_globe_view(
     let radius = globe_radius(pipeline);
     TextureManager::get_global_manager(|tm| {
         tm.add_image(
-            height_ramp_image(pipeline),
+            height_ramp_image(pipeline, 0.0),
             HEIGHT_RAMP_TEX,
         );
     });
@@ -740,6 +740,19 @@ fn open_view(
     }
 }
 
+// one erosion step;; the stream power stage can lift peaks past the noise max, so when it ends the ramp's land top follows
+fn advance_erosion(erosion: &mut hydro_erosion::ErosionBuffers, pipeline: &HexWorldPipelineRenderStruct) {
+    let forming = !erosion.stream.done();
+    erosion.advance();
+    if forming && erosion.stream.done() {
+        let image = height_ramp_image(pipeline, erosion.terrain_max()).to_rgba8();
+        let ramp = TextureManager::get_global_manager(|tm| tm.get(HEIGHT_RAMP_TEX)).expect("ramp texture");
+        let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * RAMP_TEXELS), rows_per_image: None };
+        let queue = kiss3d::context::Context::get().queue;
+        queue.write_texture(ramp.texture.as_image_copy(), &image, layout, ramp.texture.size());
+    }
+}
+
 pub async fn render_hex_pipeline(pipeline: &HexWorldPipelineRenderStruct) {
     let mut window = Window::new("globe_render").await;
     let mut erosion = hydro_erosion::create_erosion_buffers(pipeline);
@@ -784,13 +797,13 @@ pub async fn render_hex_pipeline(pipeline: &HexWorldPipelineRenderStruct) {
                     *view.borrow_mut() = open_view(&mut scene, render_mode, pipeline, &height_material);
                 }
                 WindowEvent::Key(Key::E, Action::Press, _) => erode = !erode,
-                WindowEvent::Key(Key::Space, Action::Press, _) => erosion.advance(),
+                WindowEvent::Key(Key::Space, Action::Press, _) => advance_erosion(&mut erosion, pipeline),
                 WindowEvent::Key(Key::H, Action::Press, _) => draw.toggle_source(),
                 _ => {}
             }
         }
         if erode {
-            erosion.advance();
+            advance_erosion(&mut erosion, pipeline);
         }
         draw.set_latest_slot(erosion.terrain_copy.latest_slot());
         let mode = if draw.showing_erosion() { "erosion" } else { "noise" };
