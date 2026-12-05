@@ -535,6 +535,15 @@ fn build_erosion_host(pipeline: &HexWorldPipelineRenderStruct) -> ErosionHost {
     for curr_idx in 0..n {
         terrain[curr_idx] = pipeline.global_noise_data[height_idx + curr_idx];
     }
+    crate::stream_power::shape_terrain(
+        &mut terrain,
+        &pipeline.neighbor_ids,
+        &reverse_slot,
+        &pipe_length,
+        pipeline.water_lvl as f32,
+        pipeline.world_height,
+        pipeline.ws,
+    );
 
     ErosionHost {
         neighbor_ids: pipeline.neighbor_ids.clone(),

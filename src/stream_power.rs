@@ -1,4 +1,4 @@
-// stream power pass (cordonnier et al. 2016), the first stage of the erosion the user runs, one iteration per step
+// stream power pass (cordonnier et al. 2016) that shapes the terrain the gpu erosion starts from
 // drainage tree by priority flood from the coast (barnes 2014): a land cell drains to the neighbor that first
 // reached it, so pits spill through their pass;; then root to leaf the implicit update
 // h = (h + uplift + f * h_receiver) / (1 + f), f = K_DT * sqrt(area) / chord;; m = 0.5, n = 1, so units cancel
@@ -19,53 +19,29 @@ const REROUTE_EVERY: usize = 10;
 // sqrt(3) / 2, a hex cell's area in mean chords squared
 const HEX_AREA: f32 = 0.866025403784;
 
-pub struct StreamPower {
+pub fn shape_terrain(
+    terrain: &mut [f32],
+    neighbor_ids: &[i32],
+    reverse_slot: &[u32],
+    pipe_length: &[f32],
     sea_level: f32,
-    sea: Vec<bool>,
-    uplift: Vec<f32>,
-    slope_cap: f32,
-    order: Vec<usize>,
-    recv_slot: Vec<u32>,
-    area: Vec<f32>,
-    pub iter: usize,
-}
-
-impl StreamPower {
-    pub fn new(terrain: &[f32], sea_level: f32, world_height: f32, ws: i32) -> Self {
-        let n = terrain.len();
-        let top = terrain.iter().cloned().fold(sea_level, f32::max);
-        let lift = UPLIFT_PER_ITER * world_height / 500.0 / (top - sea_level);
-        Self {
-            sea_level,
-            sea: terrain.iter().map(|&h| h <= sea_level).collect(),
-            uplift: terrain
-                .iter()
-                .map(|&h| lift * (h - sea_level).max(0.0))
-                .collect(),
-            slope_cap: SLOPE_CAP * world_height / 500.0 * 500.0 / ws as f32,
-            order: Vec::with_capacity(n),
-            recv_slot: vec![0u32; n],
-            area: vec![1.0f32; n],
-            iter: 0,
-        }
-    }
-
-    pub fn done(&self) -> bool {
-        self.iter >= STREAM_POWER_ITERS
-    }
-
-    pub fn step(
-        &mut self,
-        terrain: &mut [f32],
-        neighbor_ids: &[i32],
-        reverse_slot: &[u32],
-        pipe_length: &[f32],
-    ) {
-        let n = terrain.len();
-        let (sea_level, slope_cap) = (self.sea_level, self.slope_cap);
-        let (sea, uplift) = (&self.sea, &self.uplift);
-        let (order, recv_slot, area) = (&mut self.order, &mut self.recv_slot, &mut self.area);
-        if self.iter < REROUTE_ALWAYS || self.iter % REROUTE_EVERY == 0 {
+    world_height: f32,
+    ws: i32,
+) {
+    let n = terrain.len();
+    let sea: Vec<bool> = terrain.iter().map(|&h| h <= sea_level).collect();
+    let top = terrain.iter().cloned().fold(sea_level, f32::max);
+    let lift = UPLIFT_PER_ITER * world_height / 500.0 / (top - sea_level);
+    let uplift: Vec<f32> = terrain
+        .iter()
+        .map(|&h| lift * (h - sea_level).max(0.0))
+        .collect();
+    let slope_cap = SLOPE_CAP * world_height / 500.0 * 500.0 / ws as f32;
+    let mut order = Vec::with_capacity(n);
+    let mut recv_slot = vec![0u32; n];
+    let mut area = vec![1.0f32; n];
+    for iter in 0..STREAM_POWER_ITERS {
+        if iter < REROUTE_ALWAYS || iter % REROUTE_EVERY == 0 {
             let mut seen = sea.clone();
             let mut heap = BinaryHeap::new();
             let key = |h: f32| ((h - sea_level).max(0.0) as f64 * 1e4) as u64;
@@ -98,7 +74,7 @@ impl StreamPower {
                 }
             }
         }
-        for &c in order.iter() {
+        for &c in &order {
             let edge = c * 6 + recv_slot[c] as usize;
             let chord = pipe_length[edge];
             let receiver = terrain[neighbor_ids[edge] as usize].max(sea_level);
@@ -106,6 +82,5 @@ impl StreamPower {
             let lifted = (terrain[c] + uplift[c] + f * receiver) / (1.0 + f);
             terrain[c] = lifted.min(receiver + slope_cap * chord).max(sea_level);
         }
-        self.iter += 1;
     }
 }
