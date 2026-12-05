@@ -258,7 +258,12 @@ fn srgb_encode(c: f32) -> f32 {
 // the hex nodes carry the ramp image (globe_renderer height_ramp_image);; texel x holds u = x / (width - 1), srgb decoded on load
 fn height_ramp(height_u: f32) -> vec3<f32> {
     let last = f32(textureDimensions(t_diffuse).x - 1u);
-    return textureLoad(t_diffuse, vec2<i32>(i32(round(clamp(height_u, 0.0, 1.0) * last)), 0), 0).rgb;
+    let u = clamp(height_u, 0.0, 1.0);
+    // sea and land are told apart by the height itself, so rounding to the nearest texel never moves the coast;;
+    // edge is the image's first land texel (height x / last >= water_frac)
+    let edge = ceil(frame.water_frac * last);
+    let texel = select(max(round(u * last), edge), min(round(u * last), edge - 1.0), u < frame.water_frac);
+    return textureLoad(t_diffuse, vec2<i32>(i32(texel), 0), 0).rgb;
 }
 
 // frag shader 
