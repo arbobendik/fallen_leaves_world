@@ -1,5 +1,5 @@
 // one thread per cell;; workgroup 64 = COPY_WORKGROUP
-// group 0: 0 reads cells;; 1 writes cells;; 2 reads neighbor ids;; 3 reads chords
+// group 0: 0 reads cells;; 1 writes cells;; 2 reads neighbor ids;; 3 reads chords;; 4 reads reverse slots;; 6 carries leaving sediment to gather_sediment, the second pass
 // cell = terrain b, water d, sediment s, hardness R, flux f[6]
 // edge = neighbor id, chord l_i
 // the back slot is whichever of the neighbor's edges names this cell
@@ -100,6 +100,8 @@ struct Slump {
 @group(0) @binding(1) var<storage, read_write> dst_cells: array<Cell>;
 @group(0) @binding(2) var<storage, read> neighbor_ids: array<i32>;
 @group(0) @binding(3) var<storage, read> pipe_length: array<f32>;
+@group(0) @binding(4) var<storage, read> reverse_slot: array<u32>;
+@group(0) @binding(6) var<storage, read_write> carry: array<vec2<f32>>;
 
 struct Levels {
     sea_level: f32,
@@ -167,16 +169,6 @@ fn pipes_of(cell: u32) -> Pipes {
     return out;
 }
 
-fn reverse_slot(cell: u32, neighbor: u32) -> u32 {
-    let base = neighbor * 6u;
-    for (var slot = 0u; slot < 6u; slot++) {
-        if (edge_at(base + slot).neighbor == i32(cell)) {
-            return slot;
-        }
-    }
-    return 0u;
-}
-
 fn incoming_flux(cell: u32, slot: u32) -> f32 {
     let edge = edge_at(cell * 6u + slot);
     if (edge.neighbor < 0 || edge.chord <= 0.0) {
@@ -184,7 +176,7 @@ fn incoming_flux(cell: u32, slot: u32) -> f32 {
     }
     let neighbor = u32(edge.neighbor);
     let neighbor_pipes = pipes_of(neighbor);
-    return neighbor_pipes.flux[reverse_slot(cell, neighbor)];
+    return neighbor_pipes.flux[reverse_slot[cell * 6u + slot]];
 }
 
 fn sin_tilt(cell: u32) -> f32 {
@@ -279,24 +271,6 @@ fn leave_fraction(step: LocalStep) -> f32 {
     return step.outflow_fraction;
 }
 
-fn gathered_sediment(cell: u32, mine: LocalStep) -> f32 {
-    var gathered = (1.0 - leave_fraction(mine)) * mine.sediment;
-    for (var slot = 0u; slot < 6u; slot++) {
-        let edge = edge_at(cell * 6u + slot);
-        if (edge.neighbor < 0) {
-            continue;
-        }
-        let neighbor = u32(edge.neighbor);
-        let theirs = local_step(neighbor);
-        let leave = leave_fraction(theirs);
-        if (leave <= 0.0) {
-            continue;
-        }
-        gathered += leave * theirs.sediment * theirs.flux[reverse_slot(cell, neighbor)] / theirs.flux_sum;
-    }
-    return gathered;
-}
-
 fn slump_of(cell: u32) -> Slump {
     var out: Slump;
     let terrain = src_cells[cell].terrain;
@@ -339,7 +313,7 @@ fn thermal_delta(cell: u32) -> f32 {
             continue;
         }
         let neighbor_slump = slump_of(u32(edge.neighbor));
-        net += neighbor_slump.share[reverse_slot(cell, u32(edge.neighbor))];
+        net += neighbor_slump.share[reverse_slot[cell * 6u + slot]];
     }
     return net;
 }
@@ -354,8 +328,28 @@ fn erosion_step(@builtin(global_invocation_id) id: vec3<u32>) {
     var out: Cell;
     out.terrain = step.terrain + thermal_delta(cell);
     out.water = step.water;
-    out.sediment = gathered_sediment(cell, step);
+    out.sediment = (1.0 - leave_fraction(step)) * step.sediment;
     out.hardness = step.hardness;
     out.flux = step.flux;
     dst_cells[cell] = out;
+    carry[cell] = select(vec2<f32>(0.0, 1.0), vec2<f32>(leave_fraction(step) * step.sediment, step.flux_sum), leave_fraction(step) > 0.0);
+}
+
+@compute @workgroup_size(64)
+fn gather_sediment(@builtin(global_invocation_id) id: vec3<u32>) {
+    let cell = id.x;
+    if (cell >= arrayLength(&dst_cells)) {
+        return;
+    }
+    var gathered = dst_cells[cell].sediment;
+    for (var slot = 0u; slot < 6u; slot++) {
+        let edge = edge_at(cell * 6u + slot);
+        if (edge.neighbor < 0) {
+            continue;
+        }
+        let neighbor = u32(edge.neighbor);
+        let leaving = carry[neighbor];
+        gathered += leaving.x * dst_cells[neighbor].flux[reverse_slot[cell * 6u + slot]] / leaving.y;
+    }
+    dst_cells[cell].sediment = gathered;
 }

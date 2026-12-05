@@ -38,6 +38,7 @@ pub struct ErosionBuffers {
 
 pub struct TerrainCopy {
     pub pipeline: wgpu::ComputePipeline,
+    pub gather: wgpu::ComputePipeline,
     pub bind_groups: [wgpu::BindGroup; 2],
     pub cell_count: u32,
     pub cells: [wgpu::Buffer; 2],
@@ -105,6 +106,7 @@ pub fn create_erosion_buffers(pipeline: &HexWorldPipelineRenderStruct) -> Erosio
         cells,
         &neighbor_ids,
         &pipe_length,
+        &reverse_slot,
         host.terrain.len() as u32,
         pipeline.water_lvl as f32,
     );
@@ -136,6 +138,7 @@ impl TerrainCopy {
         cells: [wgpu::Buffer; 2],
         neighbor_ids: &wgpu::Buffer,
         pipe_length: &wgpu::Buffer,
+        reverse_slot: &wgpu::Buffer,
         cell_count: u32,
         sea_level: f32,
     ) -> Self {
@@ -149,13 +152,17 @@ impl TerrainCopy {
             // 1 -> dst cells
             // 2 -> neighbor ids
             // 3 -> pipe lengths
+            // 4 -> reverse slots
             // 5 -> sea level
+            // 6 -> sediment leaving each cell, gathered by the second pass
             entries: &[
                 storage_entry(0, true),
                 storage_entry(1, false),
                 storage_entry(2, true),
                 storage_entry(3, true),
+                storage_entry(4, true),
                 uniform_entry(5),
+                storage_entry(6, false),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -171,6 +178,20 @@ impl TerrainCopy {
             compilation_options: Default::default(),
             cache: None,
         });
+        let gather = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("gather_sediment"),
+            layout: Some(&pipeline_layout),
+            module: &shader,
+            entry_point: Some("gather_sediment"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let carry = upload(
+            device,
+            "erosion_sediment_carry",
+            &vec![0.0f32; cell_count as usize * 2],
+            wgpu::BufferUsages::STORAGE,
+        );
         let sea_level = upload(
             device,
             "erosion_sea_level",
@@ -199,8 +220,16 @@ impl TerrainCopy {
                         resource: pipe_length.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: reverse_slot.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
                         binding: 5,
                         resource: sea_level.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: carry.as_entire_binding(),
                     },
                 ],
             })
@@ -214,6 +243,7 @@ impl TerrainCopy {
         });
         Self {
             pipeline,
+            gather,
             bind_groups: groups,
             cell_count,
             cells,
@@ -279,6 +309,8 @@ impl TerrainCopy {
         });
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bind_groups[read_slot], &[]);
+        pass.dispatch_workgroups(self.cell_count.div_ceil(COPY_WORKGROUP), 1, 1);
+        pass.set_pipeline(&self.gather);
         pass.dispatch_workgroups(self.cell_count.div_ceil(COPY_WORKGROUP), 1, 1);
     }
 }
