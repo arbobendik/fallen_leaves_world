@@ -409,54 +409,38 @@ fn hex_fan_chunk_meshes(
     })
 }
 
+// each hex is cut into 2 triangles per neighbor from its centre, edge midpoints and corners, all points of the compact
+// surface (the shader lifts each by the mean of its cells), so the fans cover the compact mesh exactly, shell above it
 fn hex_fan_cells_mesh(
     pipeline: &HexWorldPipelineRenderStruct,
     cells: &[i32],
 ) -> Rc<RefCell<GpuMesh3d>> {
-    let verts = &pipeline.hex_verts;
-    let tans = &pipeline.norm_height;
-    let idx = &pipeline.tri_faces_idxs;
-    let mut coords = Vec::with_capacity(cells.len() * 7);
-    let mut uvs = Vec::with_capacity(cells.len() * 7);
-    let mut faces = Vec::with_capacity(cells.len() * 6);
+    let pos = |i: i32| {
+        let o = i as usize * 3;
+        let p = &pipeline.cell_unit_sphere_pos;
+        Vec3::new(p[o], p[o + 1], p[o + 2])
+    };
+    let mut coords = Vec::with_capacity(cells.len() * 13);
+    let mut uvs = Vec::with_capacity(cells.len() * 13);
+    let mut faces = Vec::with_capacity(cells.len() * 12);
 
-    for &cell_i in cells {
-        let cell = cell_i as usize;
-        let cnt = pipeline.neighbor_cnt[cell] as usize;
-        let vert_base = coords.len() as u32;
-        for local in 0..=cnt {
-            let v = cell * 7 + local;
-            let o = v * 3;
-            coords.push(Vec3::new(
-                verts[o] * DETAIL_SHELL,
-                verts[o + 1] * DETAIL_SHELL,
-                verts[o + 2] * DETAIL_SHELL,
-            ));
-            uvs.push(Vec2::new(tans[v], cell as f32));
+    for &cell in cells {
+        let cnt = pipeline.neighbor_cnt[cell as usize] as usize;
+        let ring = &pipeline.neighbor_ids[cell as usize * 6..cell as usize * 6 + cnt];
+        let (c, base) = (pos(cell), coords.len() as u32);
+        coords.push(c * DETAIL_SHELL);
+        for k in 0..cnt {
+            let (a, b) = (pos(ring[k]), pos(ring[(k + 1) % cnt]));
+            coords.push((c + a) * 0.5 * DETAIL_SHELL);
+            coords.push((c + a + b) / 3.0 * DETAIL_SHELL);
         }
-        let origin = cell * 7;
-        for t in 0..cnt {
-            let base = cell * 18 + t * 3;
-            let a = idx[base] as usize;
-            let b = idx[base + 1] as usize;
-            let c = idx[base + 2] as usize;
-            if a == b && b == c {
-                continue;
+        uvs.resize(coords.len(), Vec2::new(pipeline.norm_height[cell as usize * 7], cell as f32));
+        for k in 0..cnt {
+            let (mid, corner, next) = (base + 1 + 2 * k as u32, base + 2 + 2 * k as u32, base + 1 + 2 * ((k + 1) % cnt) as u32);
+            for [i, j] in [[mid, corner], [corner, next]] {
+                let outward = (coords[i as usize] - c).cross(coords[j as usize] - c).dot(c) > 0.0;
+                faces.push(if outward { [base, i, j] } else { [base, j, i] });
             }
-            if a < origin || b < origin || c < origin {
-                continue;
-            }
-            let la = a - origin;
-            let lb = b - origin;
-            let lc = c - origin;
-            if la > cnt || lb > cnt || lc > cnt {
-                continue;
-            }
-            faces.push([
-                vert_base + la as u32,
-                vert_base + lb as u32,
-                vert_base + lc as u32,
-            ]);
         }
     }
 
@@ -765,6 +749,7 @@ pub async fn render_hex_pipeline(pipeline: &HexWorldPipelineRenderStruct) {
         [&erosion.terrain_copy.cells[0], &erosion.terrain_copy.cells[1]],
         &erosion.neighbor_ids,
         &erosion.cell_pos,
+        &erosion.state[0].terrain,
         pipeline.world_height,
         pipeline.water_lvl,
         erosion.terrain_copy.latest_slot(),

@@ -88,6 +88,7 @@ var s_emissive: sampler;
 @group(3) @binding(9) var<storage, read> cells_b: array<Cell>;
 @group(3) @binding(10) var<storage, read> neighbor_ids: array<i32>;
 @group(3) @binding(11) var<storage, read> cell_pos: array<f32>;
+@group(3) @binding(12) var<storage, read> noise_terrain: array<f32>;
 
 // vert in
 struct VertexInput {
@@ -191,28 +192,36 @@ fn surface_height(tex_coord: vec2<f32>) -> f32 {
     return tex_coord.x * frame.world_height;
 }
 
-// hex fan corners stand at the mean of the 3 cells meeting there: the cell and its 2 neighbors nearest the corner;;
-// centers (on the cell point, corners are over half a chord away) and the noise view keep the cell's own height
-fn vertex_height(position: vec3<f32>, tex_coord: vec2<f32>) -> f32 {
+fn cell_lift(cell: u32) -> f32 {
+    let terrain = select(noise_terrain[cell], cell_terrain(cell), frame.show_erosion != 0u);
+    return max(terrain - frame.water_frac * frame.world_height, 0.0);
+}
+
+// fan vertices sit on the compact surface: centres on the cell point, edge midpoints at (cell + neighbor) / 2, corners
+// at (cell + 2 neighbors) / 3, all times the detail shell;; each takes the mean lift of its cells, in both views, so
+// every fan triangle lies in its compact triangle lifted by the shell;; centres and the compact mesh keep their own lift
+fn vertex_lift(position: vec3<f32>, tex_coord: vec2<f32>) -> f32 {
     let cell = u32(tex_coord.y);
-    let dir = normalize(position);
-    if (frame.show_erosion == 0u || cell >= arrayLength(&cells_a) || length(dir - cell_point(cell)) < 0.0001) {
-        return surface_height(tex_coord);
+    if (cell >= arrayLength(&cells_a)) {
+        return max(surface_height(tex_coord) - frame.water_frac * frame.world_height, 0.0);
     }
-    var near = vec2<f32>(-2.0);
-    var ids = vec2<u32>(cell);
-    for (var k = 0u; k < 6u; k++) {
-        let id = neighbor_ids[cell * 6u + k];
-        let d = select(-2.0, dot(dir, cell_point(u32(max(id, 0)))), id >= 0);
-        if (d > near.x) {
-            near = vec2<f32>(d, near.x);
-            ids = vec2<u32>(u32(id), ids.x);
-        } else if (d > near.y) {
-            near.y = d;
-            ids.y = u32(id);
+    let dir = normalize(position);
+    let c = cell_point(cell);
+    if (length(dir - c) < 1.0e-4) {
+        return cell_lift(cell);
+    }
+    let count = select(6u, 5u, neighbor_ids[cell * 6u + 5u] < 0);
+    for (var k = 0u; k < count; k++) {
+        let a = u32(neighbor_ids[cell * 6u + k]);
+        let b = u32(neighbor_ids[cell * 6u + (k + 1u) % count]);
+        if (length(dir - normalize((c + cell_point(a)) * 0.5)) < 1.0e-6) {
+            return (cell_lift(cell) + cell_lift(a)) / 2.0;
+        }
+        if (length(dir - normalize((c + cell_point(a) + cell_point(b)) / 3.0)) < 1.0e-6) {
+            return (cell_lift(cell) + cell_lift(a) + cell_lift(b)) / 3.0;
         }
     }
-    return (cell_terrain(cell) + cell_terrain(ids.x) + cell_terrain(ids.y)) / 3.0;
+    return cell_lift(cell);
 }
 
 // vert shader
@@ -221,7 +230,7 @@ fn vertex_height(position: vec3<f32>, tex_coord: vec2<f32>) -> f32 {
 fn vs_main(vertex: VertexInput) -> VertexOutput {
     var out: VertexOutput;
 
-    let scaled_pos = object.scale * (vertex.position * (1.0 + EXAGGERATION * max(vertex_height(vertex.position, vertex.tex_coord) - frame.water_frac * frame.world_height, 0.0)));
+    let scaled_pos = object.scale * (vertex.position * (1.0 + EXAGGERATION * vertex_lift(vertex.position, vertex.tex_coord)));
     let world_pos = object.transform * vec4<f32>(scaled_pos, 1.0);
 
     out.clip_position = frame.proj * frame.view * world_pos;

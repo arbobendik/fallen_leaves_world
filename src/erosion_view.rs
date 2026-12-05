@@ -100,6 +100,7 @@ impl ErosionDraw {
         cells: [&wgpu::Buffer; 2],
         neighbor_ids: &wgpu::Buffer,
         cell_pos: &wgpu::Buffer,
+        noise_terrain: &wgpu::Buffer,
         world_height: f32,
         water_lvl: i32,
         initial_slot: u32,
@@ -115,6 +116,7 @@ impl ErosionDraw {
             cells,
             neighbor_ids,
             cell_pos,
+            noise_terrain,
             world_height,
             water_frac,
             show_erosion.clone(),
@@ -150,6 +152,7 @@ impl ErosionHeightMaterial {
         cells: [&wgpu::Buffer; 2],
         neighbor_ids: &wgpu::Buffer,
         cell_pos: &wgpu::Buffer,
+        noise_terrain: &wgpu::Buffer,
         world_height: f32,
         water_frac: f32,
         show_erosion: Rc<Cell<u32>>,
@@ -203,6 +206,7 @@ impl ErosionHeightMaterial {
                 storage_entry(9),
                 storage_entry(10),
                 storage_entry(11),
+                storage_entry(12),
             ],
         });
         let pipeline_layout = ctxt.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -338,6 +342,10 @@ impl ErosionHeightMaterial {
                 wgpu::BindGroupEntry {
                     binding: 11,
                     resource: cell_pos.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 12,
+                    resource: noise_terrain.as_entire_binding(),
                 },
             ],
         });
