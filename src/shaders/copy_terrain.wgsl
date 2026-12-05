@@ -94,6 +94,7 @@ struct LocalStep {
 struct Slump {
     shed: f32,
     share: array<f32, 6>,
+    area: f32,
 }
 
 @group(0) @binding(0) var<storage, read> src_cells: array<Cell>;
@@ -278,12 +279,14 @@ fn slump_of(cell: u32) -> Slump {
     let talus = NOISE_TALUS * (hardness * talus_coeff + talus_bias) / (talus_coeff + talus_bias);
     var lowest_drop = 0.0;
     var drop_sum = 0.0;
+    var chords = vec2<f32>(0.0);
     for (var slot = 0u; slot < 6u; slot++) {
         let edge = edge_at(cell * 6u + slot);
         if (edge.neighbor < 0 || edge.chord <= 0.0) {
             out.share[slot] = 0.0;
             continue;
         }
+        chords += vec2<f32>(edge.chord, 1.0);
         let drop = terrain - src_cells[u32(edge.neighbor)].terrain;
         if (drop <= 0.0 || drop / edge.chord <= talus) {
             out.share[slot] = 0.0;
@@ -301,6 +304,7 @@ fn slump_of(cell: u32) -> Slump {
         }
     }
     out.shed = moved;
+    out.area = hex_area_factor * (chords.x / chords.y) * (chords.x / chords.y);
     return out;
 }
 
@@ -313,7 +317,7 @@ fn thermal_delta(cell: u32) -> f32 {
             continue;
         }
         let neighbor_slump = slump_of(u32(edge.neighbor));
-        net += neighbor_slump.share[reverse_slot[cell * 6u + slot]];
+        net += neighbor_slump.share[reverse_slot[cell * 6u + slot]] * neighbor_slump.area / mine.area;
     }
     return net;
 }
@@ -332,7 +336,9 @@ fn erosion_step(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workg
     out.hardness = step.hardness;
     out.flux = step.flux;
     dst_cells[cell] = out;
-    carry[cell] = select(vec2<f32>(0.0, 1.0), vec2<f32>(leave_fraction(step) * step.sediment, step.flux_sum), leave_fraction(step) > 0.0);
+    // leaving sediment as a volume, so the receivers only divide by their own area
+    let area = hex_area_factor * step.mean_chord * step.mean_chord;
+    carry[cell] = select(vec2<f32>(0.0, 1.0), vec2<f32>(leave_fraction(step) * step.sediment * area, step.flux_sum), leave_fraction(step) > 0.0);
 }
 
 @compute @workgroup_size(64)
@@ -341,15 +347,17 @@ fn gather_sediment(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_wo
     if (cell >= arrayLength(&dst_cells)) {
         return;
     }
-    var gathered = dst_cells[cell].sediment;
+    var gathered = 0.0;
+    var chords = vec2<f32>(0.0);
     for (var slot = 0u; slot < 6u; slot++) {
         let edge = edge_at(cell * 6u + slot);
         if (edge.neighbor < 0) {
             continue;
         }
+        chords += vec2<f32>(edge.chord, f32(edge.chord > 0.0));
         let neighbor = u32(edge.neighbor);
         let leaving = carry[neighbor];
         gathered += leaving.x * dst_cells[neighbor].flux[reverse_slot[cell * 6u + slot]] / leaving.y;
     }
-    dst_cells[cell].sediment = gathered;
+    dst_cells[cell].sediment += gathered / (hex_area_factor * (chords.x / chords.y) * (chords.x / chords.y));
 }
