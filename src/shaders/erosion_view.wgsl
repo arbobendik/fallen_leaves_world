@@ -86,6 +86,8 @@ var t_emissive: texture_2d<f32>;
 var s_emissive: sampler;
 @group(3) @binding(8) var<storage, read> cells_a: array<Cell>;
 @group(3) @binding(9) var<storage, read> cells_b: array<Cell>;
+@group(3) @binding(10) var<storage, read> neighbor_ids: array<i32>;
+@group(3) @binding(11) var<storage, read> cell_pos: array<f32>;
 
 // vert in
 struct VertexInput {
@@ -173,12 +175,44 @@ fn calculate_spot_attenuation(
 // unit sphere rise per height unit above sea;; mean chord 0.0024 / p90 land slope 13.8 per chord, so p90 slopes stand at 45 degrees
 const EXAGGERATION: f32 = 0.000174;
 
+fn cell_terrain(cell: u32) -> f32 {
+    return select(cells_a[cell].terrain, cells_b[cell].terrain, frame.latest_slot == 1u);
+}
+
+fn cell_point(cell: u32) -> vec3<f32> {
+    return vec3<f32>(cell_pos[cell * 3u], cell_pos[cell * 3u + 1u], cell_pos[cell * 3u + 2u]);
+}
+
 fn surface_height(tex_coord: vec2<f32>) -> f32 {
     let cell = u32(tex_coord.y);
     if (frame.show_erosion != 0u && cell < arrayLength(&cells_a)) {
-        return select(cells_a[cell].terrain, cells_b[cell].terrain, frame.latest_slot == 1u);
+        return cell_terrain(cell);
     }
     return tex_coord.x * frame.world_height;
+}
+
+// hex fan corners stand at the mean of the 3 cells meeting there: the cell and its 2 neighbors nearest the corner;;
+// centers (on the cell point, corners are over half a chord away) and the noise view keep the cell's own height
+fn vertex_height(position: vec3<f32>, tex_coord: vec2<f32>) -> f32 {
+    let cell = u32(tex_coord.y);
+    let dir = normalize(position);
+    if (frame.show_erosion == 0u || cell >= arrayLength(&cells_a) || length(dir - cell_point(cell)) < 0.0001) {
+        return surface_height(tex_coord);
+    }
+    var near = vec2<f32>(-2.0);
+    var ids = vec2<u32>(cell);
+    for (var k = 0u; k < 6u; k++) {
+        let id = neighbor_ids[cell * 6u + k];
+        let d = select(-2.0, dot(dir, cell_point(u32(max(id, 0)))), id >= 0);
+        if (d > near.x) {
+            near = vec2<f32>(d, near.x);
+            ids = vec2<u32>(u32(id), ids.x);
+        } else if (d > near.y) {
+            near.y = d;
+            ids.y = u32(id);
+        }
+    }
+    return (cell_terrain(cell) + cell_terrain(ids.x) + cell_terrain(ids.y)) / 3.0;
 }
 
 // vert shader
@@ -187,7 +221,7 @@ fn surface_height(tex_coord: vec2<f32>) -> f32 {
 fn vs_main(vertex: VertexInput) -> VertexOutput {
     var out: VertexOutput;
 
-    let scaled_pos = object.scale * (vertex.position * (1.0 + EXAGGERATION * max(surface_height(vertex.tex_coord) - frame.water_frac * frame.world_height, 0.0)));
+    let scaled_pos = object.scale * (vertex.position * (1.0 + EXAGGERATION * max(vertex_height(vertex.position, vertex.tex_coord) - frame.water_frac * frame.world_height, 0.0)));
     let world_pos = object.transform * vec4<f32>(scaled_pos, 1.0);
 
     out.clip_position = frame.proj * frame.view * world_pos;

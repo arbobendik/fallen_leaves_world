@@ -98,6 +98,8 @@ pub struct ErosionDraw {
 impl ErosionDraw {
     pub fn new(
         cells: [&wgpu::Buffer; 2],
+        neighbor_ids: &wgpu::Buffer,
+        cell_pos: &wgpu::Buffer,
         world_height: f32,
         water_lvl: i32,
         initial_slot: u32,
@@ -111,6 +113,8 @@ impl ErosionDraw {
         };
         let material = ErosionHeightMaterial::new(
             cells,
+            neighbor_ids,
+            cell_pos,
             world_height,
             water_frac,
             show_erosion.clone(),
@@ -144,6 +148,8 @@ impl ErosionDraw {
 impl ErosionHeightMaterial {
     fn new(
         cells: [&wgpu::Buffer; 2],
+        neighbor_ids: &wgpu::Buffer,
+        cell_pos: &wgpu::Buffer,
         world_height: f32,
         water_frac: f32,
         show_erosion: Rc<Cell<u32>>,
@@ -195,6 +201,8 @@ impl ErosionHeightMaterial {
                 samp_entry(7),
                 storage_entry(8),
                 storage_entry(9),
+                storage_entry(10),
+                storage_entry(11),
             ],
         });
         let pipeline_layout = ctxt.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -322,6 +330,14 @@ impl ErosionHeightMaterial {
                 wgpu::BindGroupEntry {
                     binding: 9,
                     resource: cells[1].as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 10,
+                    resource: neighbor_ids.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 11,
+                    resource: cell_pos.as_entire_binding(),
                 },
             ],
         });

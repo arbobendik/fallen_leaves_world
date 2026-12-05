@@ -744,6 +744,8 @@ pub async fn render_hex_pipeline(pipeline: &HexWorldPipelineRenderStruct) {
     let mut erosion = hydro_erosion::create_erosion_buffers(pipeline);
     let draw = ErosionDraw::new(
         [&erosion.terrain_copy.cells[0], &erosion.terrain_copy.cells[1]],
+        &erosion.neighbor_ids,
+        &erosion.cell_pos,
         pipeline.world_height,
         pipeline.water_lvl,
         erosion.terrain_copy.latest_slot(),
