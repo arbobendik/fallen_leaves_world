@@ -12,7 +12,7 @@ const UPLIFT_PER_ITER: f32 = 12.5;
 // tan 30 deg * 500 m chord / 10 m per height unit at ws 500 and world_height 500
 const SLOPE_CAP: f32 = 28.87;
 // the prototype settles within about 100 iterations
-const STREAM_POWER_ITERS: usize = 100;
+pub const STREAM_POWER_ITERS: usize = 100;
 // receivers settle early: reroute every iteration for the first 10, then every 10th
 const REROUTE_ALWAYS: usize = 10;
 const REROUTE_EVERY: usize = 10;
