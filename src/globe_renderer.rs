@@ -740,6 +740,25 @@ fn open_view(
 }
 
 pub async fn render_hex_pipeline(pipeline: &HexWorldPipelineRenderStruct) {
+    // kiss3d asks for default limits, whose 128 MiB storage binding is below the ws 767 cell buffer;; a hidden probe
+    // window lets kiss3d pick its adapter and surface format, then the context is rebuilt on that adapter with the
+    // adapter's own limits before the real window, so kiss3d's renderers and ours are built for the real format
+    let probe = Window::new_hidden("globe_render").await;
+    let format = probe.canvas().surface_format();
+    let context = kiss3d::context::Context::get();
+    let (instance, adapter) = ((*context.instance).clone(), (*context.adapter).clone());
+    drop(context);
+    // the last window going clears kiss3d's context and destroys its device, so the clones above are taken first
+    drop(probe);
+    let (device, queue) = adapter
+        .request_device(&wgpu::DeviceDescriptor {
+            label: Some("kiss3d device"),
+            required_limits: adapter.limits(),
+            ..Default::default()
+        })
+        .await
+        .expect("Failed to create device");
+    kiss3d::context::Context::init(instance, device, queue, adapter, format);
     let mut window = Window::new("globe_render").await;
     let mut erosion = hydro_erosion::create_erosion_buffers(pipeline);
     let draw = ErosionDraw::new(
