@@ -10,6 +10,8 @@ use crate::hydro_erosion;
 use crate::worldgen_pipeline::HexWorldPipelineRenderStruct;
 
 const HEIGHT_RAMP_TEX: &str = "hex_height_ramp";
+// nearest texel stays within 2 levels of the exact linear ramp
+const RAMP_TEXELS: u32 = 4096;
 const HEX_FAN_MAX_WS: i32 = 200;
 const DETAIL_HEX_RADIUS: i32 = 150;
 const DETAIL_SHELL: f32 = 1.0002;
@@ -269,13 +271,26 @@ fn spawn_chunk_nodes(
     }
 }
 
+// lerp in linear light, as the shader ramp did, so the srgb texels decode to the same colors
 fn lerp_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
     let t = t.clamp(0.0, 1.0);
-    [
-        (a[0] as f32 + (b[0] as f32 - a[0] as f32) * t).round() as u8,
-        (a[1] as f32 + (b[1] as f32 - a[1] as f32) * t).round() as u8,
-        (a[2] as f32 + (b[2] as f32 - a[2] as f32) * t).round() as u8,
-    ]
+    let decode = |c: u8| {
+        let c = c as f32 / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let encode = |c: f32| {
+        let c = if c <= 0.0031308 {
+            c * 12.92
+        } else {
+            1.055 * c.powf(1.0 / 2.4) - 0.055
+        };
+        (c * 255.0).round() as u8
+    };
+    core::array::from_fn(|i| encode(decode(a[i]) + (decode(b[i]) - decode(a[i])) * t))
 }
 
 fn sample_stops(stops: &[(f32, [u8; 3])], t: f32) -> [u8; 3] {
@@ -306,8 +321,8 @@ fn height_ramp_image(world_height: f32, water_lvl: i32) -> DynamicImage {
         (0.74, [196u8, 36, 28]),
         (1.00, [110u8, 16, 16]),
     ];
-    DynamicImage::ImageRgb8(ImageBuffer::from_fn(256, 1, |x, _| {
-        let u = x as f32 / 255.0;
+    DynamicImage::ImageRgb8(ImageBuffer::from_fn(RAMP_TEXELS, 1, |x, _| {
+        let u = x as f32 / (RAMP_TEXELS - 1) as f32;
         let rgb = if water >= 1.0 || u < water {
             let t = if water > 0.0 { (u / water).min(1.0) } else { 1.0 };
             lerp_rgb(deep, shallow, t)
