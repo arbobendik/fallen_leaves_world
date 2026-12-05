@@ -740,7 +740,35 @@ fn open_view(
 }
 
 pub async fn render_hex_pipeline(pipeline: &HexWorldPipelineRenderStruct) {
+    // kiss3d's default limits cap storage bindings at 128 MiB, below the ws 767 cell buffer;; so the context is made
+    // here with the adapter's own limits and kiss3d reuses it;; bgra8 stands in until the canvas reports its format
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::all(),
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let adapter = instance
+        .request_adapter(&wgpu::RequestAdapterOptions::default())
+        .await
+        .expect("Failed to find an appropriate adapter");
+    let (device, queue) = adapter
+        .request_device(&wgpu::DeviceDescriptor {
+            label: Some("kiss3d device"),
+            required_limits: adapter.limits(),
+            ..Default::default()
+        })
+        .await
+        .expect("Failed to create device");
+    kiss3d::context::Context::init(instance, device, queue, adapter, wgpu::TextureFormat::Bgra8Unorm);
     let mut window = Window::new("globe_render").await;
+    // the canvas picked its own non srgb format;; our pipelines are built from the context, so hand it that one
+    let context = kiss3d::context::Context::get();
+    kiss3d::context::Context::init(
+        (*context.instance).clone(),
+        (*context.device).clone(),
+        (*context.queue).clone(),
+        (*context.adapter).clone(),
+        window.canvas().surface_format(),
+    );
     let mut erosion = hydro_erosion::create_erosion_buffers(pipeline);
     let draw = ErosionDraw::new(
         [&erosion.terrain_copy.cells[0], &erosion.terrain_copy.cells[1]],
