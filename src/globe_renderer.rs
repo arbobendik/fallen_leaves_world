@@ -302,14 +302,15 @@ fn height_ramp_image(world_height: f32, water_lvl: i32) -> DynamicImage {
         0.0
     };
     let land_span = (1.0 - water).max(1.0e-5);
-    let deep = [8u8, 30, 78];
-    let shallow = [96u8, 186, 235];
+    // stops sampled from the orbis multiplex hydraulic erosion timelapse (youtube wsUNV1B81aQ);; keep in sync with erosion_view.wgsl
+    let deep = [26u8, 19, 63];
+    let shallow = [122u8, 207, 218];
     let land = [
-        (0.00, [34u8, 160, 55]),
-        (0.22, [16u8, 88, 38]),
-        (0.48, [232u8, 122, 28]),
-        (0.74, [196u8, 36, 28]),
-        (1.00, [110u8, 16, 16]),
+        (0.00, [34u8, 157, 90]),
+        (0.22, [19u8, 97, 33]),
+        (0.48, [114u8, 190, 80]),
+        (0.74, [219u8, 232, 100]),
+        (1.00, [243u8, 202, 90]),
     ];
     DynamicImage::ImageRgb8(ImageBuffer::from_fn(256, 1, |x, _| {
         let u = x as f32 / 255.0;

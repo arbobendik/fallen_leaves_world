@@ -229,18 +229,19 @@ fn lerp_byte(a: vec3<f32>, b: vec3<f32>, t: f32) -> vec3<f32> {
 fn height_ramp(height_u: f32) -> vec3<f32> {
     let u = clamp(height_u, 0.0, 1.0);
     let water = frame.water_frac;
-    let deep = srgb_byte(8.0, 30.0, 78.0);
-    let shallow = srgb_byte(96.0, 186.0, 235.0);
+    // stops sampled from the orbis multiplex hydraulic erosion timelapse (youtube wsUNV1B81aQ);; keep in sync with height_ramp_image
+    let deep = srgb_byte(26.0, 19.0, 63.0);
+    let shallow = srgb_byte(122.0, 207.0, 218.0);
     if (water >= 1.0 || u < water) {
         let t = select(1.0, min(u / max(water, 0.00001), 1.0), water > 0.0);
         return lerp_byte(deep, shallow, t);
     }
     let land = clamp((u - water) / max(1.0 - water, 0.00001), 0.0, 1.0);
-    let c0 = srgb_byte(34.0, 160.0, 55.0);
-    let c1 = srgb_byte(16.0, 88.0, 38.0);
-    let c2 = srgb_byte(232.0, 122.0, 28.0);
-    let c3 = srgb_byte(196.0, 36.0, 28.0);
-    let c4 = srgb_byte(110.0, 16.0, 16.0);
+    let c0 = srgb_byte(34.0, 157.0, 90.0);
+    let c1 = srgb_byte(19.0, 97.0, 33.0);
+    let c2 = srgb_byte(114.0, 190.0, 80.0);
+    let c3 = srgb_byte(219.0, 232.0, 100.0);
+    let c4 = srgb_byte(243.0, 202.0, 90.0);
     if (land < 0.22) {
         return lerp_byte(c0, c1, land / 0.22);
     }
