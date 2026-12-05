@@ -305,29 +305,30 @@ fn sample_stops(stops: &[(f32, [u8; 3])], t: f32) -> [u8; 3] {
     lerp_rgb(c0, c1, (t - t0) / span)
 }
 
-fn height_ramp_image(world_height: f32, water_lvl: i32) -> DynamicImage {
-    let water = if world_height > 0.0 {
-        (water_lvl as f32 / world_height).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let land_span = (1.0 - water).max(1.0e-5);
-    let deep = [8u8, 30, 78];
-    let shallow = [96u8, 186, 235];
+// palette is relative per world: land spans sea level to the highest initial cell, the sea fades
+// exponentially over the depth of its shallowest tenth;; stops sampled from the orbis multiplex
+// hydraulic erosion timelapse (youtube wsUNV1B81aQ)
+fn height_ramp_image(pipeline: &HexWorldPipelineRenderStruct) -> DynamicImage {
+    let sea = pipeline.water_lvl as f32;
+    let mut heights = pipeline.global_noise_data[pipeline.n as usize..].to_vec();
+    heights.sort_by(f32::total_cmp);
+    let sea_glow = sea - heights[heights.partition_point(|h| *h <= sea) * 9 / 10];
+    let land_span = (heights[heights.len() - 1] - sea).max(1.0e-5);
+    let deep = [26u8, 19, 63];
+    let shallow = [122u8, 207, 218];
     let land = [
-        (0.00, [34u8, 160, 55]),
-        (0.22, [16u8, 88, 38]),
-        (0.48, [232u8, 122, 28]),
-        (0.74, [196u8, 36, 28]),
-        (1.00, [110u8, 16, 16]),
+        (0.00, [34u8, 157, 90]),
+        (0.22, [19u8, 97, 33]),
+        (0.48, [114u8, 190, 80]),
+        (0.74, [219u8, 232, 100]),
+        (1.00, [243u8, 202, 90]),
     ];
     DynamicImage::ImageRgb8(ImageBuffer::from_fn(RAMP_TEXELS, 1, |x, _| {
-        let u = x as f32 / (RAMP_TEXELS - 1) as f32;
-        let rgb = if water >= 1.0 || u < water {
-            let t = if water > 0.0 { (u / water).min(1.0) } else { 1.0 };
-            lerp_rgb(deep, shallow, t)
+        let height = x as f32 / (RAMP_TEXELS - 1) as f32 * pipeline.world_height;
+        let rgb = if height < sea {
+            lerp_rgb(deep, shallow, ((height - sea) / sea_glow).exp())
         } else {
-            sample_stops(&land, ((u - water) / land_span).clamp(0.0, 1.0))
+            sample_stops(&land, ((height - sea) / land_span).clamp(0.0, 1.0))
         };
         Rgb(rgb)
     }))
@@ -595,7 +596,7 @@ fn spawn_hex_globe_view(
     let radius = globe_radius(pipeline);
     TextureManager::get_global_manager(|tm| {
         tm.add_image(
-            height_ramp_image(pipeline.world_height, pipeline.water_lvl),
+            height_ramp_image(pipeline),
             HEIGHT_RAMP_TEX,
         );
     });
