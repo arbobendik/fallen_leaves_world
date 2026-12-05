@@ -20,11 +20,11 @@
 // volume_delta = ΔV = time_step * (incoming_sum - outgoing_sum)
 // water_after_flow = d2 = max(0, d1 + volume_delta / cell_area)
 // flow = ΔW = sum (f_out - f_in) * tangent;; paper velocity is this flux, not flux / depth
-// sin_tilt = sin α = steepest |b - b_i| / sqrt((b - b_i)^2 + l_i^2)
+// descent = (tan α, drop) = steepest downhill (b - b_i) / l_i, deepest b - b_i;; tan, not sin, so steeper land cuts faster
 // shallow_factor = l_max(d1);; 0 when d <= 0 or d >= depth_limit;; else (depth_limit - d) / depth_limit
 // depth_limit = K_dmax = 10;; carry_scale = K_c = 1;; paper table;; deep water deposits
-// capacity = C = K_c * sin α * |ΔW| * l_max(d1);; 0 at or below sea_level so the groove stops at the coast
-// dissolve Δm = min(d1, time_step * hardness * dissolve_rate * (C - s));; dissolve_rate = K_s = 0.5
+// capacity = C = K_c * tan α * |ΔW| * l_max(d1);; 0 at or below sea_level so the groove stops at the coast
+// dissolve Δm = min(drop, time_step * hardness * dissolve_rate * (C - s));; dissolve_rate = K_s = 0.5;; never below the lowest neighbor
 // deposit Δm = time_step * deposit_rate * (s - C);; deposit_rate = K_d = 1;; clamped to s and d2
 // hardness softens only on deposit: max(hardness_floor, R - time_step * soften_rate * dissolve_rate * (s - C))
 // hardness_floor = R_min;; soften_rate = K_h = 5
@@ -185,8 +185,9 @@ fn incoming_flux(cell: u32, slot: u32) -> f32 {
     return neighbor_pipes.flux[reverse_slot(cell, neighbor)];
 }
 
-fn sin_tilt(cell: u32) -> f32 {
+fn descent(cell: u32) -> vec2<f32> {
     var tilt = 0.0;
+    var deepest = 0.0;
     let terrain = src_cells[cell].terrain;
     for (var slot = 0u; slot < 6u; slot++) {
         let edge = edge_at(cell * 6u + slot);
@@ -194,12 +195,10 @@ fn sin_tilt(cell: u32) -> f32 {
             continue;
         }
         let drop = terrain - src_cells[u32(edge.neighbor)].terrain;
-        let hyp = sqrt(drop * drop + edge.chord * edge.chord);
-        if (hyp > 0.0) {
-            tilt = max(tilt, abs(drop) / hyp);
-        }
+        tilt = max(tilt, drop / edge.chord);
+        deepest = max(deepest, drop);
     }
-    return tilt;
+    return vec2<f32>(tilt, deepest);
 }
 
 fn shallow_factor(depth: f32) -> f32 {
@@ -234,7 +233,8 @@ fn local_step(cell: u32) -> LocalStep {
         flow += (pipes.flux[slot] - incoming[slot]) * edge_dir(cell * 6u + slot);
     }
     let velocity = flow;
-    var capacity = carry_scale * sin_tilt(cell) * length(velocity) * shallow_factor(water_step);
+    let tilt = descent(cell);
+    var capacity = carry_scale * tilt.x * length(velocity) * shallow_factor(water_step);
     if (src_cells[cell].terrain <= levels.sea_level) {
         capacity = 0.0;
     }
@@ -251,7 +251,7 @@ fn local_step(cell: u32) -> LocalStep {
     var hardness_step = src_cells[cell].hardness;
     if (sediment_step < capacity) {
         let dissolve = min(
-            water_step,
+            tilt.y,
             time_step * hardness_step * dissolve_rate * (capacity - sediment_step),
         );
         terrain_step -= dissolve;
