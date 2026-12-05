@@ -30,7 +30,7 @@
 // hardness_floor = R_min;; soften_rate = K_h = 5
 // leave = min(1, flux_sum * time_step / (d1 * cell_area));; the sediment goes with the water that leaves
 // water_final = d3 * (1 - evaporate_rate * time_step);; evaporate_rate = K_e = 0.015
-// H = max (b - b_i);; talus when (b - b_i) / l_i > hardness * talus_coeff + talus_bias
+// H = max (b - b_i);; talus when (b - b_i) / l_i > NOISE_TALUS * (hardness * talus_coeff + talus_bias) / (talus_coeff + talus_bias)
 // talus_coeff = K_a = 0.8;; talus_bias = K_i = 0.1;; thermal_rate = K_t = 0.15
 // moved height = time_step * thermal_rate * hardness * H / 2;; cell area cancels the paper volume
 // share = moved * (b - b_i) / sum;; only neighbors past the talus
@@ -50,6 +50,9 @@ const hardness_floor: f32 = 0.1;
 const evaporate_rate: f32 = 0.015;
 const talus_coeff: f32 = 0.8;
 const talus_bias: f32 = 0.1;
+// paper talus 0.9 assumes slopes near 1 per cell;; ws 500 noise land drop per chord is p50 4.8, p75 8.6, p90 13.8
+// fresh rock slumps only past the noise p90, so the noise keeps its slopes and only walls cut by erosion fall;; slopes scale with ws
+const NOISE_TALUS: f32 = 13.8;
 const thermal_rate: f32 = 0.15;
 // waves keep sediment out of the top of the sea;; the ramp draws any b < sea_level as sea, 1 keeps filled shelf clear of 200 and f32 noise
 const SHELF_DEPTH: f32 = 1.0;
@@ -312,7 +315,7 @@ fn slump_of(cell: u32) -> Slump {
     var out: Slump;
     let terrain = src_cells[cell].terrain;
     let hardness = src_cells[cell].hardness;
-    let talus = hardness * talus_coeff + talus_bias;
+    let talus = NOISE_TALUS * (hardness * talus_coeff + talus_bias) / (talus_coeff + talus_bias);
     var lowest_drop = 0.0;
     var drop_sum = 0.0;
     for (var slot = 0u; slot < 6u; slot++) {
