@@ -38,6 +38,7 @@ pub struct ErosionBuffers {
     pub state: [ErosionStateBuffers; 2],
     pub terrain_copy: TerrainCopy,
     pub stream: StreamPower,
+    base_terrain: wgpu::Buffer,
     host: ErosionHost,
 }
 
@@ -105,6 +106,8 @@ pub fn create_erosion_buffers(pipeline: &HexWorldPipelineRenderStruct) -> Erosio
         upload(device, "erosion_cells_a", &pack_cells(&host), cell_usage),
         upload(device, "erosion_cells_b", &pack_cells(&host), cell_usage),
     ];
+    // filled with the stream power result when stage 1 ends;; stage 2 never runs before that
+    let base_terrain = upload(device, "erosion_base_terrain", &host.terrain, static_usage);
     let error_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let terrain_copy = TerrainCopy::new(
         device,
@@ -112,6 +115,7 @@ pub fn create_erosion_buffers(pipeline: &HexWorldPipelineRenderStruct) -> Erosio
         &neighbor_ids,
         &pipe_length,
         &reverse_slot,
+        &base_terrain,
         host.terrain.len() as u32,
         pipeline.water_lvl as f32,
     );
@@ -129,6 +133,7 @@ pub fn create_erosion_buffers(pipeline: &HexWorldPipelineRenderStruct) -> Erosio
         state,
         terrain_copy,
         stream,
+        base_terrain,
         host,
     };
     check_terrain_copy(device, &context.queue, &buffers);
@@ -158,6 +163,10 @@ impl ErosionBuffers {
         Context::get()
             .queue
             .write_buffer(cells, 0, pod_bytes(&pack_cells(host)));
+        if self.stream.done() {
+            let queue = Context::get().queue;
+            queue.write_buffer(&self.base_terrain, 0, pod_bytes(&host.terrain));
+        }
     }
 }
 
@@ -172,6 +181,7 @@ impl TerrainCopy {
         neighbor_ids: &wgpu::Buffer,
         pipe_length: &wgpu::Buffer,
         reverse_slot: &wgpu::Buffer,
+        base_terrain: &wgpu::Buffer,
         cell_count: u32,
         sea_level: f32,
     ) -> Self {
@@ -188,6 +198,7 @@ impl TerrainCopy {
             // 4 -> reverse slots
             // 5 -> sea level
             // 6 -> sediment leaving each cell, gathered by the second pass
+            // 7 -> stream power heights the pipe erosion rebounds toward
             entries: &[
                 storage_entry(0, true),
                 storage_entry(1, false),
@@ -196,6 +207,7 @@ impl TerrainCopy {
                 storage_entry(4, true),
                 uniform_entry(5),
                 storage_entry(6, false),
+                storage_entry(7, true),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -263,6 +275,10 @@ impl TerrainCopy {
                     wgpu::BindGroupEntry {
                         binding: 6,
                         resource: carry.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: base_terrain.as_entire_binding(),
                     },
                 ],
             })

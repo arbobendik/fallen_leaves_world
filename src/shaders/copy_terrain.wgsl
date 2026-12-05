@@ -44,6 +44,8 @@ const hex_area_factor: f32 = 0.866025403784;
 const carry_scale: f32 = 1.0;
 // chosen from ws 500, 1000 step renders: 0.79 left channels too thin, 2.4 wore the crests down
 const DISCHARGE_K: f32 = 1.4;
+// rock cut below the stream power result rebounds at this rate;; crests lost 0.35 per time unit without it, so they sit ~2 below
+const UPLIFT_RATE: f32 = 0.167;
 const depth_limit: f32 = 10.0;
 const dissolve_rate: f32 = 0.5;
 const deposit_rate: f32 = 1.0;
@@ -102,6 +104,7 @@ struct Slump {
 @group(0) @binding(3) var<storage, read> pipe_length: array<f32>;
 @group(0) @binding(4) var<storage, read> reverse_slot: array<u32>;
 @group(0) @binding(6) var<storage, read_write> carry: array<vec2<f32>>;
+@group(0) @binding(7) var<storage, read> base_terrain: array<f32>;
 
 struct Levels {
     sea_level: f32,
@@ -326,7 +329,7 @@ fn erosion_step(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workg
     }
     let step = local_step(cell);
     var out: Cell;
-    out.terrain = step.terrain + thermal_delta(cell);
+    out.terrain = step.terrain + thermal_delta(cell) + time_step * UPLIFT_RATE * max(0.0, base_terrain[cell] - src_cells[cell].terrain);
     out.water = step.water;
     out.sediment = (1.0 - leave_fraction(step)) * step.sediment;
     out.hardness = step.hardness;
