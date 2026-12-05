@@ -188,12 +188,7 @@ fn add_globe_lights(scene: &mut SceneNode3d) {
     let color = Color::new(1.0, 1.0, 1.0, 1.0);
     scene.add_light(
         Light::directional(key)
-            .with_intensity(0.6)
-            .with_color(color),
-    );
-    scene.add_light(
-        Light::directional(-key)
-            .with_intensity(0.6)
+            .with_intensity(2.2)
             .with_color(color),
     );
 }
@@ -741,7 +736,7 @@ pub async fn render_hex_pipeline(pipeline: &HexWorldPipelineRenderStruct) {
     let mut erode = false;
     let mut hover_key = (i32::MIN, u32::MAX, false);
     let mut hover_height = 0.0f32;
-    window.set_ambient(0.8);
+    window.set_ambient(0.3);
     let radius = globe_radius(pipeline);
     let view = Rc::new(RefCell::new(LiveView {
         rig: SceneNode3d::empty(),
