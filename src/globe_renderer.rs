@@ -754,6 +754,7 @@ pub async fn render_hex_pipeline(pipeline: &HexWorldPipelineRenderStruct) {
     let mut erode = false;
     let mut hover_key = (i32::MIN, u32::MAX, false);
     let mut hover_height = 0.0f32;
+    let (mut ledger, mut ledger_at, mut ledger_line) = (erosion.ledger(), 0u32, String::new());
     window.set_ambient(0.3);
     let radius = globe_radius(pipeline);
     let view = Rc::new(RefCell::new(LiveView {
@@ -797,6 +798,15 @@ pub async fn render_hex_pipeline(pipeline: &HexWorldPipelineRenderStruct) {
         let mode = if draw.showing_erosion() { "erosion" } else { "noise" };
         let steps = format!("steps {}  {mode}", erosion.terrain_copy.steps);
         window.draw_text(&steps, Vec2::new(16.0, 16.0), HOVER_TEXT_SCALE, &font, WHITE);
+        // every 100 steps: solids on land and at sea (terrain + suspended), water, rain since, change of all solids since
+        if erosion.terrain_copy.steps >= ledger_at + 100 {
+            let now = erosion.ledger();
+            let rain = hydro_erosion::RAIN_PER_CELL_STEP * pipeline.n as f64 * (erosion.terrain_copy.steps - ledger_at) as f64;
+            let solids = |l: &[f64; 5]| l[0] + l[1] + l[2] + l[3];
+            ledger_line = format!("land {:.4e}+{:.2e} sea {:.4e}+{:.2e} water {:.3e} rain +{rain:.2e} solids {:+.1e}", now[0], now[2], now[1], now[3], now[4], solids(&now) - solids(&ledger));
+            (ledger, ledger_at) = (now, erosion.terrain_copy.steps);
+        }
+        window.draw_text(&ledger_line, Vec2::new(16.0, 56.0), HOVER_TEXT_SCALE * 0.5, &font, WHITE);
         if let Some(cell) = view.borrow().hover_cell {
             let rot = view.borrow().rig.rotation();
             let boundary = hex_boundary(pipeline, cell, rot);

@@ -7,6 +7,8 @@ use crate::worldgen_pipeline::HexWorldPipelineRenderStruct;
 
 const MISSING_SLOT: u32 = u32::MAX;
 const COPY_WORKGROUP: u32 = 64;
+// time_step * rain_rate * rain_scale in copy_terrain.wgsl, water depth each cell gains per step
+pub const RAIN_PER_CELL_STEP: f64 = 0.02 * 0.012;
 // wgpu's default max_compute_workgroups_per_dimension
 const MAX_GROUPS_X: u32 = 65535;
 const COPY_TERRAIN_WGSL: &str = include_str!("shaders/copy_terrain.wgsl");
@@ -37,6 +39,8 @@ pub struct ErosionBuffers {
     pub cell_pos: wgpu::Buffer,
     pub state: [ErosionStateBuffers; 2],
     pub terrain_copy: TerrainCopy,
+    // cells above sea level at start, the fixed land / sea split of the ledger
+    land: Vec<bool>,
 }
 
 pub struct TerrainCopy {
@@ -127,6 +131,11 @@ pub fn create_erosion_buffers(pipeline: &HexWorldPipelineRenderStruct) -> Erosio
         cell_pos,
         state,
         terrain_copy,
+        land: host
+            .terrain
+            .iter()
+            .map(|&h| h > pipeline.water_lvl as f32)
+            .collect(),
     };
     check_terrain_copy(device, &context.queue, &buffers);
     // check writes slot 1;; the loaded terrain stays in slot 0 and that is what we draw
@@ -136,6 +145,34 @@ pub fn create_erosion_buffers(pipeline: &HexWorldPipelineRenderStruct) -> Erosio
         panic!("erosion shader: {err}");
     }
     buffers
+}
+
+impl ErosionBuffers {
+    // read slot sums: terrain on land, terrain at sea, sediment on land, sediment at sea, water
+    pub fn ledger(&self) -> [f64; 5] {
+        let context = Context::get();
+        let cells = self.terrain_copy.cells[self.terrain_copy.read_slot].slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        wgpu::util::DownloadBuffer::read_buffer(
+            &context.device,
+            &context.queue,
+            &cells,
+            move |r| tx.send(r.expect("map the ledger readback")).unwrap(),
+        );
+        context
+            .device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("wait for the ledger");
+        let mut sums = [0.0f64; 5];
+        for (cell, &land) in rx.recv().unwrap().chunks_exact(40).zip(&self.land) {
+            let value =
+                |k: usize| f32::from_ne_bytes(cell[k * 4..k * 4 + 4].try_into().unwrap()) as f64;
+            sums[usize::from(!land)] += value(0);
+            sums[2 + usize::from(!land)] += value(2);
+            sums[4] += value(1);
+        }
+        sums
+    }
 }
 
 // shader module: compiled wgsl
