@@ -12,7 +12,7 @@
 // water_step = d1 = d + time_step * rain_rate * rain_scale
 // time_step = Δt = 0.02;; rain_rate = r;; rain_scale = K_r;; paper table
 // height_delta = Δh^i = (b + d1) - (b_i + d1_i);; terrain = b;; chord = l_i in cell edges, 1 is the mean spacing
-// only the steepest downhill neighbor gets a pipe;; the other five stay dry so the sheet becomes a groove
+// every neighbor gets a pipe;; flux follows each drop so a channel is as wide as its floor
 // flux = f = outflow_scale * max(0, f + time_step * pipe_cross_section * gravity * height_delta / chord)
 // pipe_cross_section = A = 20;; gravity = g = 9.81;; paper table
 // outflow_scale = K = min(1, d1 * cell_area / (time_step * flux_sum));; 1 when nothing flows
@@ -78,10 +78,10 @@ struct LocalStep {
     water: f32,
     sediment: f32,
     hardness: f32,
-    velocity: vec2<f32>,
     mean_chord: f32,
     outflow_fraction: f32,
     flux: array<f32, 6>,
+    flux_sum: f32,
 }
 
 struct Slump {
@@ -126,8 +126,7 @@ fn pipes_of(cell: u32) -> Pipes {
     let water_step = water_after_rain(src_cells[cell].water);
     var chord_sum = 0.0;
     var edge_count = 0u;
-    var best_slot = 0u;
-    var best_drop = 0.0;
+    var unscaled_sum = 0.0;
     for (var slot = 0u; slot < 6u; slot++) {
         out.flux[slot] = 0.0;
         let edge = edge_at(slot_base + slot);
@@ -139,19 +138,11 @@ fn pipes_of(cell: u32) -> Pipes {
         let neighbor = u32(edge.neighbor);
         let neighbor_water_step = water_after_rain(src_cells[neighbor].water);
         let height_delta = (terrain + water_step) - (src_cells[neighbor].terrain + neighbor_water_step);
-        if (height_delta > best_drop) {
-            best_drop = height_delta;
-            best_slot = slot;
-        }
-    }
-    var unscaled_sum = 0.0;
-    if (best_drop > 0.0) {
-        let edge = edge_at(slot_base + best_slot);
-        out.flux[best_slot] = max(
+        out.flux[slot] = max(
             0.0,
-            src_cells[cell].flux[best_slot] + time_step * pipe_cross_section * gravity * best_drop / edge.chord,
+            src_cells[cell].flux[slot] + time_step * pipe_cross_section * gravity * height_delta / edge.chord,
         );
-        unscaled_sum = out.flux[best_slot];
+        unscaled_sum += out.flux[slot];
     }
 
     var cell_area = 0.0;
@@ -283,37 +274,15 @@ fn local_step(cell: u32) -> LocalStep {
     step.water = water_final;
     step.sediment = sediment_step;
     step.hardness = hardness_step;
-    step.velocity = velocity;
     step.mean_chord = pipes.mean_chord;
     step.outflow_fraction = outflow_fraction;
     step.flux = pipes.flux;
+    step.flux_sum = pipes.flux_sum;
     return step;
 }
 
 fn leave_fraction(step: LocalStep) -> f32 {
     return step.outflow_fraction;
-}
-
-fn downwind_slot(cell: u32, velocity: vec2<f32>) -> i32 {
-    let speed = length(velocity);
-    if (speed <= 0.0) {
-        return -1;
-    }
-    let direction = velocity / speed;
-    var best_slot = -1;
-    var best_align = 0.0;
-    for (var slot = 0u; slot < 6u; slot++) {
-        let edge = edge_at(cell * 6u + slot);
-        if (edge.neighbor < 0) {
-            continue;
-        }
-        let align = dot(edge_dir(cell * 6u + slot), direction);
-        if (align > best_align) {
-            best_align = align;
-            best_slot = i32(slot);
-        }
-    }
-    return best_slot;
 }
 
 fn gathered_sediment(cell: u32, mine: LocalStep) -> f32 {
@@ -329,10 +298,7 @@ fn gathered_sediment(cell: u32, mine: LocalStep) -> f32 {
         if (leave <= 0.0) {
             continue;
         }
-        let aimed = downwind_slot(neighbor, theirs.velocity);
-        if (aimed >= 0 && edge_at(neighbor * 6u + u32(aimed)).neighbor == i32(cell)) {
-            gathered += leave * theirs.sediment;
-        }
+        gathered += leave * theirs.sediment * theirs.flux[reverse_slot(cell, neighbor)] / theirs.flux_sum;
     }
     return gathered;
 }
