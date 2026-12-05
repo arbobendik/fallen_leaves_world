@@ -7,6 +7,8 @@ use crate::worldgen_pipeline::HexWorldPipelineRenderStruct;
 
 const MISSING_SLOT: u32 = u32::MAX;
 const COPY_WORKGROUP: u32 = 64;
+// wgpu's default max_compute_workgroups_per_dimension
+const MAX_GROUPS_X: u32 = 65535;
 const COPY_TERRAIN_WGSL: &str = include_str!("shaders/copy_terrain.wgsl");
 
 #[repr(C)]
@@ -307,11 +309,14 @@ impl TerrainCopy {
             label: Some("copy_terrain"),
             timestamp_writes: None,
         });
+        // rows of at most MAX_GROUPS_X workgroups;; the shader rebuilds the cell index from both axes
+        let groups = self.cell_count.div_ceil(COPY_WORKGROUP);
+        let rows = groups.div_ceil(MAX_GROUPS_X);
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bind_groups[read_slot], &[]);
-        pass.dispatch_workgroups(self.cell_count.div_ceil(COPY_WORKGROUP), 1, 1);
+        pass.dispatch_workgroups(groups.div_ceil(rows), rows, 1);
         pass.set_pipeline(&self.gather);
-        pass.dispatch_workgroups(self.cell_count.div_ceil(COPY_WORKGROUP), 1, 1);
+        pass.dispatch_workgroups(groups.div_ceil(rows), rows, 1);
     }
 }
 

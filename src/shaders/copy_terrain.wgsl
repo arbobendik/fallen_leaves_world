@@ -319,8 +319,8 @@ fn thermal_delta(cell: u32) -> f32 {
 }
 
 @compute @workgroup_size(64)
-fn erosion_step(@builtin(global_invocation_id) id: vec3<u32>) {
-    let cell = id.x;
+fn erosion_step(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let cell = id.x + id.y * groups.x * 64u;
     if (cell >= arrayLength(&src_cells)) {
         return;
     }
@@ -336,8 +336,8 @@ fn erosion_step(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 @compute @workgroup_size(64)
-fn gather_sediment(@builtin(global_invocation_id) id: vec3<u32>) {
-    let cell = id.x;
+fn gather_sediment(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let cell = id.x + id.y * groups.x * 64u;
     if (cell >= arrayLength(&dst_cells)) {
         return;
     }
