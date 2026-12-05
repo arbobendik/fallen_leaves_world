@@ -213,14 +213,7 @@ fn vs_main(vertex: VertexInput) -> VertexOutput {
     return out;
 }
 
-fn srgb_channel(c: f32) -> f32 {
-    if (c <= 0.04045) {
-        return c / 12.92;
-    }
-    return pow((c + 0.055) / 1.055, 2.4);
-}
-
-// inverse of srgb_channel;; kiss3d picks a non srgb surface, so lit linear color is encoded here
+// kiss3d picks a non srgb surface, so lit linear color is encoded here
 fn srgb_encode(c: f32) -> f32 {
     if (c <= 0.0031308) {
         return c * 12.92;
@@ -228,40 +221,10 @@ fn srgb_encode(c: f32) -> f32 {
     return 1.055 * pow(c, 1.0 / 2.4) - 0.055;
 }
 
-fn srgb_byte(r: f32, g: f32, b: f32) -> vec3<f32> {
-    let c = vec3<f32>(r, g, b) / 255.0;
-    return vec3<f32>(srgb_channel(c.r), srgb_channel(c.g), srgb_channel(c.b));
-}
-
-fn lerp_byte(a: vec3<f32>, b: vec3<f32>, t: f32) -> vec3<f32> {
-    return a + (b - a) * clamp(t, 0.0, 1.0);
-}
-
+// the hex nodes carry the ramp image (globe_renderer height_ramp_image);; texel x holds u = x / (width - 1), srgb decoded on load
 fn height_ramp(height_u: f32) -> vec3<f32> {
-    let u = clamp(height_u, 0.0, 1.0);
-    let water = frame.water_frac;
-    let deep = srgb_byte(8.0, 30.0, 78.0);
-    let shallow = srgb_byte(96.0, 186.0, 235.0);
-    if (water >= 1.0 || u < water) {
-        let t = select(1.0, min(u / max(water, 0.00001), 1.0), water > 0.0);
-        return lerp_byte(deep, shallow, t);
-    }
-    let land = clamp((u - water) / max(1.0 - water, 0.00001), 0.0, 1.0);
-    let c0 = srgb_byte(34.0, 160.0, 55.0);
-    let c1 = srgb_byte(16.0, 88.0, 38.0);
-    let c2 = srgb_byte(232.0, 122.0, 28.0);
-    let c3 = srgb_byte(196.0, 36.0, 28.0);
-    let c4 = srgb_byte(110.0, 16.0, 16.0);
-    if (land < 0.22) {
-        return lerp_byte(c0, c1, land / 0.22);
-    }
-    if (land < 0.48) {
-        return lerp_byte(c1, c2, (land - 0.22) / 0.26);
-    }
-    if (land < 0.74) {
-        return lerp_byte(c2, c3, (land - 0.48) / 0.26);
-    }
-    return lerp_byte(c3, c4, (land - 0.74) / 0.26);
+    let last = f32(textureDimensions(t_diffuse).x - 1u);
+    return textureLoad(t_diffuse, vec2<i32>(i32(round(clamp(height_u, 0.0, 1.0) * last)), 0), 0).rgb;
 }
 
 // frag shader 
