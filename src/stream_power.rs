@@ -13,6 +13,9 @@ const UPLIFT_PER_ITER: f32 = 12.5;
 const SLOPE_CAP: f32 = 28.87;
 // the prototype settles within about 100 iterations
 const STREAM_POWER_ITERS: usize = 100;
+// receivers settle early: reroute every iteration for the first 10, then every 10th
+const REROUTE_ALWAYS: usize = 10;
+const REROUTE_EVERY: usize = 10;
 // sqrt(3) / 2, a hex cell's area in mean chords squared
 const HEX_AREA: f32 = 0.866025403784;
 
@@ -37,36 +40,38 @@ pub fn shape_terrain(
     let mut order = Vec::with_capacity(n);
     let mut recv_slot = vec![0u32; n];
     let mut area = vec![1.0f32; n];
-    for _ in 0..STREAM_POWER_ITERS {
-        let mut seen = sea.clone();
-        let mut heap = BinaryHeap::new();
-        let key = |h: f32| ((h - sea_level).max(0.0) as f64 * 1e4) as u64;
-        order.clear();
-        for c in (0..n).filter(|&c| !sea[c]) {
-            for slot in (0..6).filter(|&s| neighbor_ids[c * 6 + s] >= 0) {
-                if sea[neighbor_ids[c * 6 + slot] as usize] && !seen[c] {
-                    seen[c] = true;
-                    recv_slot[c] = slot as u32;
-                    heap.push(Reverse((key(terrain[c]), c)));
+    for iter in 0..STREAM_POWER_ITERS {
+        if iter < REROUTE_ALWAYS || iter % REROUTE_EVERY == 0 {
+            let mut seen = sea.clone();
+            let mut heap = BinaryHeap::new();
+            let key = |h: f32| ((h - sea_level).max(0.0) as f64 * 1e4) as u64;
+            order.clear();
+            for c in (0..n).filter(|&c| !sea[c]) {
+                for slot in (0..6).filter(|&s| neighbor_ids[c * 6 + s] >= 0) {
+                    if sea[neighbor_ids[c * 6 + slot] as usize] && !seen[c] {
+                        seen[c] = true;
+                        recv_slot[c] = slot as u32;
+                        heap.push(Reverse((key(terrain[c]), c)));
+                    }
                 }
             }
-        }
-        while let Some(Reverse((level, c))) = heap.pop() {
-            order.push(c);
-            for slot in (0..6).filter(|&s| neighbor_ids[c * 6 + s] >= 0) {
-                let nb = neighbor_ids[c * 6 + slot] as usize;
-                if !seen[nb] {
-                    seen[nb] = true;
-                    recv_slot[nb] = reverse_slot[c * 6 + slot];
-                    heap.push(Reverse((level.max(key(terrain[nb])), nb)));
+            while let Some(Reverse((level, c))) = heap.pop() {
+                order.push(c);
+                for slot in (0..6).filter(|&s| neighbor_ids[c * 6 + s] >= 0) {
+                    let nb = neighbor_ids[c * 6 + slot] as usize;
+                    if !seen[nb] {
+                        seen[nb] = true;
+                        recv_slot[nb] = reverse_slot[c * 6 + slot];
+                        heap.push(Reverse((level.max(key(terrain[nb])), nb)));
+                    }
                 }
             }
-        }
-        area.iter_mut().for_each(|a| *a = 1.0);
-        for &c in order.iter().rev() {
-            let r = neighbor_ids[c * 6 + recv_slot[c] as usize] as usize;
-            if !sea[r] {
-                area[r] += area[c];
+            area.iter_mut().for_each(|a| *a = 1.0);
+            for &c in order.iter().rev() {
+                let r = neighbor_ids[c * 6 + recv_slot[c] as usize] as usize;
+                if !sea[r] {
+                    area[r] += area[c];
+                }
             }
         }
         for &c in &order {
