@@ -37,6 +37,10 @@ pub struct ErosionBuffers {
     pub cell_pos: wgpu::Buffer,
     pub state: [ErosionStateBuffers; 2],
     pub terrain_copy: TerrainCopy,
+    // per cell: above sea level at start (the fixed land / sea split) and area in mean chords squared
+    ledger_weight: Vec<(bool, f64)>,
+    ledger_read: wgpu::Buffer,
+    ledger_mapped: Option<std::sync::mpsc::Receiver<()>>,
 }
 
 pub struct TerrainCopy {
@@ -119,6 +123,8 @@ pub fn create_erosion_buffers(pipeline: &HexWorldPipelineRenderStruct) -> Erosio
         host.terrain.len() as u32,
         pipeline.water_lvl as f32,
     );
+    let ledger_read = device.create_buffer(&wgpu::BufferDescriptor { label: Some("erosion_ledger_read"), size: terrain_copy.cells[0].size(),
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
     let mut buffers = ErosionBuffers {
         neighbor_ids,
         neighbor_cnt,
@@ -127,6 +133,12 @@ pub fn create_erosion_buffers(pipeline: &HexWorldPipelineRenderStruct) -> Erosio
         cell_pos,
         state,
         terrain_copy,
+        ledger_weight: (0..host.terrain.len()).map(|c| {
+            let (sum, count) = host.pipe_length[c * 6..c * 6 + 6].iter().fold((0.0, 0.0), |(s, k), &l| (s + l, k + f32::from(u8::from(l > 0.0))));
+            (host.terrain[c] > pipeline.water_lvl as f32, ((sum / count) * (sum / count)) as f64)
+        }).collect(),
+        ledger_read,
+        ledger_mapped: None,
     };
     check_terrain_copy(device, &context.queue, &buffers);
     // check writes slot 1;; the loaded terrain stays in slot 0 and that is what we draw
@@ -136,6 +148,34 @@ pub fn create_erosion_buffers(pipeline: &HexWorldPipelineRenderStruct) -> Erosio
         panic!("erosion shader: {err}");
     }
     buffers
+}
+
+impl ErosionBuffers {
+    // volumes of terrain on land, terrain at sea, sediment on land, sediment at sea, water;; a call starts the copy, later calls poll and return it once mapped
+    pub fn ledger(&mut self) -> Option<[f64; 5]> {
+        let context = Context::get();
+        let Some(mapped) = &self.ledger_mapped else {
+            let mut encoder = context.device.create_command_encoder(&Default::default());
+            let cells = &self.terrain_copy.cells[self.terrain_copy.read_slot];
+            encoder.copy_buffer_to_buffer(cells, 0, &self.ledger_read, 0, cells.size());
+            context.queue.submit([encoder.finish()]);
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.ledger_read.slice(..).map_async(wgpu::MapMode::Read, move |r| tx.send(r.expect("map the ledger")).unwrap());
+            self.ledger_mapped = Some(rx);
+            return None;
+        };
+        context.device.poll(wgpu::PollType::Poll).expect("poll the ledger");
+        mapped.try_recv().ok()?;
+        let mut sums = [0.0f64; 5];
+        for (cell, &(land, area)) in self.ledger_read.slice(..).get_mapped_range().chunks_exact(40).zip(&self.ledger_weight) {
+            let value = |k: usize| area * f32::from_ne_bytes(cell[k * 4..k * 4 + 4].try_into().unwrap()) as f64;
+            (sums[usize::from(!land)], sums[2 + usize::from(!land)]) = (sums[usize::from(!land)] + value(0), sums[2 + usize::from(!land)] + value(2));
+            sums[4] += value(1);
+        }
+        self.ledger_read.unmap();
+        self.ledger_mapped = None;
+        Some(sums)
+    }
 }
 
 // shader module: compiled wgsl
