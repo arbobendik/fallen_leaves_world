@@ -23,7 +23,7 @@
 // sin_tilt = sin α = steepest |b - b_i| / sqrt((b - b_i)^2 + l_i^2)
 // shallow_factor = l_max(d1);; 0 when d <= 0 or d >= depth_limit;; else (depth_limit - d) / depth_limit
 // depth_limit = K_dmax = 10;; carry_scale = K_c = 1;; paper table;; deep water deposits
-// capacity = C = K_c * sin α * DISCHARGE_K * sqrt(Q) * l_max(d1);; 0 at or below sea_level so the groove stops at the coast
+// capacity = C = K_c * max(SLOPE_FLOOR, sin α) * DISCHARGE_K * sqrt(Q) * l_max(d1);; 0 at or below sea_level so the groove stops at the coast
 // dissolve Δm = min(d1, b - sea_level, time_step * hardness * dissolve_rate * (C - s));; dissolve_rate = K_s = 0.5
 // deposit Δm = time_step * deposit_rate * (s - C);; deposit_rate = K_d = 1;; clamped to s and d2;; below sea_level also to sea_level - SHELF_DEPTH - b
 // hardness softens only on deposit: max(hardness_floor, R - time_step * soften_rate * dissolve_rate * (s - C))
@@ -44,6 +44,8 @@ const hex_area_factor: f32 = 0.866025403784;
 const carry_scale: f32 = 1.0;
 // chosen from ws 500, 1000 step renders: 0.79 left channels too thin, 2.4 wore the crests down
 const DISCHARGE_K: f32 = 1.4;
+// sin of the ws 500 noise p5 land drop per chord, 0.27;; flats eroded or silted flatter than that still carry sediment
+const SLOPE_FLOOR: f32 = 0.26;
 const depth_limit: f32 = 10.0;
 const dissolve_rate: f32 = 0.5;
 const deposit_rate: f32 = 1.0;
@@ -217,7 +219,7 @@ fn local_step(cell: u32) -> LocalStep {
         water_after_flow = max(0.0, water_step + volume_delta / pipes.cell_area);
     }
 
-    var capacity = carry_scale * sin_tilt(cell) * DISCHARGE_K * sqrt(0.5 * (incoming_sum + pipes.flux_sum)) * shallow_factor(water_step);
+    var capacity = carry_scale * max(SLOPE_FLOOR, sin_tilt(cell)) * DISCHARGE_K * sqrt(0.5 * (incoming_sum + pipes.flux_sum)) * shallow_factor(water_step);
     if (src_cells[cell].terrain <= levels.sea_level) {
         capacity = 0.0;
     }
