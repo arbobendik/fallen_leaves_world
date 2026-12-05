@@ -508,16 +508,16 @@ fn build_erosion_host(pipeline: &HexWorldPipelineRenderStruct) -> ErosionHost {
         }
     }
     // store chords in cell edges;; 1 is the mean spacing, matching the A=1 g=1 stand-ins
-    let mut chord_sum = 0.0f32;
+    let mut chord_sum = 0.0f64;
     let mut chord_count = 0u32;
     for length in &pipe_length {
         if *length > 0.0 {
-            chord_sum += *length;
+            chord_sum += *length as f64;
             chord_count += 1;
         }
     }
     if chord_count > 0 {
-        let mean_chord = chord_sum / chord_count as f32;
+        let mean_chord = (chord_sum / chord_count as f64) as f32;
         for length in &mut pipe_length {
             if *length > 0.0 {
                 *length /= mean_chord;
