@@ -88,6 +88,7 @@ var s_emissive: sampler;
 @group(3) @binding(9) var<storage, read> cells_b: array<Cell>;
 @group(3) @binding(10) var<storage, read> neighbor_ids: array<i32>;
 @group(3) @binding(11) var<storage, read> cell_pos: array<f32>;
+@group(3) @binding(12) var<storage, read> disk: array<u32>;
 
 // vert in
 struct VertexInput {
@@ -104,6 +105,7 @@ struct VertexOutput {
     @location(2) world_pos: vec3<f32>,
     @location(3) vert_color: vec4<f32>,
     @location(4) view_pos: vec3<f32>,
+    @location(5) in_disk: f32,
 }
 
 // pbr brdf
@@ -243,6 +245,7 @@ fn vs_main(vertex: VertexInput) -> VertexOutput {
     }
     out.tex_coord = vec2<f32>(height_u, 0.5);
     out.vert_color = vec4<f32>(1.0, 1.0, 1.0, 1.0);
+    out.in_disk = select(0.0, f32((disk[cell / 32u] >> (cell % 32u)) & 1u), length(vertex.position) < 1.0001);
 
     return out;
 }
@@ -264,6 +267,10 @@ fn height_ramp(height_u: f32) -> vec3<f32> {
 // frag shader 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    // barycentric: an outside corner's hexagon part has weight >= 1/3, so discarding where disk weight > 2/3 opens no hole
+    if (in.in_disk > 0.6667) {
+        discard;
+    }
     let ramp = height_ramp(in.tex_coord.x);
     let base_color = in.vert_color * object.color;
     let albedo = ramp * base_color.rgb;

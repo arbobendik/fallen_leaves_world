@@ -772,6 +772,7 @@ pub async fn render_hex_pipeline(pipeline: &HexWorldPipelineRenderStruct) {
     let height_material = draw.material();
     let mut erode = false;
     let mut hover_key = (i32::MIN, u32::MAX, false);
+    let mut disk_center = i32::MIN;
     let mut hover_height = 0.0f32;
     window.set_ambient(0.3);
     let radius = globe_radius(pipeline);
@@ -813,6 +814,12 @@ pub async fn render_hex_pipeline(pipeline: &HexWorldPipelineRenderStruct) {
             erosion.terrain_copy.step();
         }
         draw.set_latest_slot(erosion.terrain_copy.latest_slot());
+        if let ActiveView::Hex(HexChunks { detail: Some(lod), .. }) = &view.borrow().kind
+            && lod.center != disk_center
+        {
+            draw.set_disk(&lod.order);
+            disk_center = lod.center;
+        }
         let mode = if draw.showing_erosion() { "erosion" } else { "noise" };
         let steps = format!("steps {}  {mode}", erosion.terrain_copy.steps);
         window.draw_text(&steps, Vec2::new(16.0, 16.0), HOVER_TEXT_SCALE, &font, WHITE);

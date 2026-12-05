@@ -90,6 +90,8 @@ struct ErosionHeightMaterial {
 }
 
 pub struct ErosionDraw {
+    // one bit per cell in the detail disk, whose hex fans replace the compact mesh there
+    disk: wgpu::Buffer,
     material: Rc<RefCell<Box<dyn Material3d>>>,
     show_erosion: Rc<Cell<u32>>,
     latest_slot: Rc<Cell<u32>>,
@@ -111,20 +113,37 @@ impl ErosionDraw {
         } else {
             0.0
         };
+        let disk = Context::get().create_buffer(&wgpu::BufferDescriptor {
+            label: Some("erosion_view_disk"),
+            size: (cells[0].size() / 40).div_ceil(32) * 4,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let material = ErosionHeightMaterial::new(
             cells,
             neighbor_ids,
             cell_pos,
+            &disk,
             world_height,
             water_frac,
             show_erosion.clone(),
             latest_slot.clone(),
         );
         Self {
+            disk,
             material: Rc::new(RefCell::new(Box::new(material))),
             show_erosion,
             latest_slot,
         }
+    }
+
+    pub fn set_disk(&self, cells: &[i32]) {
+        let mut bits = vec![0u32; self.disk.size() as usize / 4];
+        for &c in cells {
+            bits[c as usize / 32] |= 1 << (c % 32);
+        }
+        let bytes: Vec<u8> = bits.iter().flat_map(|b| b.to_ne_bytes()).collect();
+        Context::get().queue.write_buffer(&self.disk, 0, &bytes);
     }
 
     pub fn material(&self) -> Rc<RefCell<Box<dyn Material3d>>> {
@@ -150,6 +169,7 @@ impl ErosionHeightMaterial {
         cells: [&wgpu::Buffer; 2],
         neighbor_ids: &wgpu::Buffer,
         cell_pos: &wgpu::Buffer,
+        disk: &wgpu::Buffer,
         world_height: f32,
         water_frac: f32,
         show_erosion: Rc<Cell<u32>>,
@@ -203,6 +223,7 @@ impl ErosionHeightMaterial {
                 storage_entry(9),
                 storage_entry(10),
                 storage_entry(11),
+                storage_entry(12),
             ],
         });
         let pipeline_layout = ctxt.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -338,6 +359,10 @@ impl ErosionHeightMaterial {
                 wgpu::BindGroupEntry {
                     binding: 11,
                     resource: cell_pos.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 12,
+                    resource: disk.as_entire_binding(),
                 },
             ],
         });
