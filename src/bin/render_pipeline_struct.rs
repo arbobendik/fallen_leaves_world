@@ -4,7 +4,7 @@ use fallen_leaves_world::{
 };
 #[kiss3d::main]
 async fn main() {
-    let ws = 579;
+    let ws = 767;
     let master_seed: u64 = 676767;
     let world_height: f32 = 500.0;
     let water_lvl: i32 = 200;
