@@ -86,6 +86,30 @@ var t_emissive: texture_2d<f32>;
 var s_emissive: sampler;
 @group(3) @binding(8) var<storage, read> cells_a: array<Cell>;
 @group(3) @binding(9) var<storage, read> cells_b: array<Cell>;
+@group(3) @binding(10) var<storage, read> neighbor_ids: array<i32>;
+@group(3) @binding(11) var<storage, read> cell_pos: array<f32>;
+
+// unit sphere rise per height unit;; mean chord 0.0024 / p90 land slope 13.8 per chord, so p90 slopes light at 45 degrees
+const RELIEF_SCALE: f32 = 0.000174;
+
+fn relief_point(cell: u32) -> vec3<f32> {
+    let terrain = select(cells_a[cell].terrain, cells_b[cell].terrain, frame.latest_slot == 1u);
+    let p = vec3<f32>(cell_pos[cell * 3u], cell_pos[cell * 3u + 1u], cell_pos[cell * 3u + 2u]);
+    return p * (1.0 + RELIEF_SCALE * terrain);
+}
+
+// newell normal of the ring lifted by terrain;; rings run ccw seen from outside, pentagons leave slot 5 at -1
+fn relief_normal(cell: u32) -> vec3<f32> {
+    let center = relief_point(cell);
+    let count = select(6u, 5u, neighbor_ids[cell * 6u + 5u] < 0);
+    var normal = vec3<f32>(0.0);
+    for (var k = 0u; k < count; k++) {
+        let a = relief_point(u32(neighbor_ids[cell * 6u + k])) - center;
+        let b = relief_point(u32(neighbor_ids[cell * 6u + (k + 1u) % count])) - center;
+        normal += cross(a, b);
+    }
+    return normal;
+}
 
 // vert in
 struct VertexInput {
@@ -195,6 +219,9 @@ fn vs_main(vertex: VertexInput) -> VertexOutput {
             frame.latest_slot == 1u,
         );
         height_u = clamp(terrain / max(frame.world_height, 0.0001), 0.0, 1.0);
+    }
+    if (cell < arrayLength(&cells_a)) {
+        out.world_normal = normalize(object.ntransform * relief_normal(cell));
     }
     out.tex_coord = vec2<f32>(height_u, 0.5);
     out.vert_color = vec4<f32>(1.0, 1.0, 1.0, 1.0);

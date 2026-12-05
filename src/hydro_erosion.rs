@@ -32,6 +32,7 @@ pub struct ErosionBuffers {
     pub neighbor_cnt: wgpu::Buffer,
     pub reverse_slot: wgpu::Buffer,
     pub pipe_length: wgpu::Buffer,
+    pub cell_pos: wgpu::Buffer,
     pub state: [ErosionStateBuffers; 2],
     pub terrain_copy: TerrainCopy,
 }
@@ -95,6 +96,12 @@ pub fn create_erosion_buffers(pipeline: &HexWorldPipelineRenderStruct) -> Erosio
         &host.pipe_length,
         static_usage,
     );
+    let cell_pos = upload(
+        device,
+        "erosion_cell_pos",
+        &pipeline.cell_unit_sphere_pos,
+        static_usage,
+    );
     let cell_usage = static_usage | wgpu::BufferUsages::COPY_SRC;
     let cells = [
         upload(device, "erosion_cells_a", &pack_cells(&host), cell_usage),
@@ -115,6 +122,7 @@ pub fn create_erosion_buffers(pipeline: &HexWorldPipelineRenderStruct) -> Erosio
         neighbor_cnt,
         reverse_slot,
         pipe_length,
+        cell_pos,
         state,
         terrain_copy,
     };
