@@ -209,6 +209,14 @@ fn srgb_channel(c: f32) -> f32 {
     return pow((c + 0.055) / 1.055, 2.4);
 }
 
+// inverse of srgb_channel;; kiss3d picks a non srgb surface, so lit linear color is encoded here
+fn srgb_encode(c: f32) -> f32 {
+    if (c <= 0.0031308) {
+        return c * 12.92;
+    }
+    return 1.055 * pow(c, 1.0 / 2.4) - 0.055;
+}
+
 fn srgb_byte(r: f32, g: f32, b: f32) -> vec3<f32> {
     let c = vec3<f32>(r, g, b) / 255.0;
     return vec3<f32>(srgb_channel(c.r), srgb_channel(c.g), srgb_channel(c.b));
@@ -382,5 +390,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     let ambient = vec3<f32>(frame.ambient_intensity) * albedo * ao;
     var color = ambient + Lo + emissive;
+    color = vec3<f32>(srgb_encode(color.r), srgb_encode(color.g), srgb_encode(color.b));
     return vec4<f32>(color, albedo_tex.a);
 }
