@@ -9,7 +9,7 @@
 // sediment: the load (a volume) moves one ring per step along the weights with the eroded volume added where it was eroded
 //   land keeps none of it (deposition is G = 0 for now) unless the cell has no lower neighbour, where it fills up to 1e-3
 //   above the lowest neighbour;; at sea it settles up to the shelf slope above the lowest neighbour, at most 1 below sea level
-//   except in a closed basin, and nothing is exported
+//   except in a lagoon closed by land (3 or more land neighbours), and nothing is exported
 // lakes: weights and drainage follow the lake surface W, erode stops under standing water, settle fills a lake to W
 // ledger: sediment sums settle's 6 values per workgroup into partials, fold adds them to the totals (Kahan, compensation 8..13)
 // chord 1 is the mean spacing;; cell area = sqrt(3)/2 * mean chord^2;; -1 neighbor slot is empty
@@ -188,6 +188,7 @@ fn settle(cell: u32) -> array<f32, 6> {
     var lowest = 3.4e38;
     var donor = 3.4e38;
     var slope = 0.0;
+    var land_nb = 0u;
     for (var slot = 0u; slot < 6u; slot++) {
         let nb = neighbor_ids[cell * 6u + slot];
         if (nb >= 0) {
@@ -198,6 +199,7 @@ fn settle(cell: u32) -> array<f32, 6> {
             lowest = min(lowest, other.terrain);
             donor = select(donor, min(donor, other.terrain), w_in > 0.0);
             slope += out.flux[slot] * max(out.terrain - other.terrain, 0.0) / pipe_length[cell * 6u + slot];
+            land_nb += select(0u, 1u, other.terrain > sea);
         }
     }
     load += out.sediment * (1.0 - sent);
@@ -205,8 +207,9 @@ fn settle(cell: u32) -> array<f32, 6> {
     var excess = load;
     if (out.terrain <= sea) {
         // at sea the load settles where it arrives, up to the shelf slope above the lowest neighbour, never above 1 under sea
-        // level unless the cell sends nothing: a closed basin fills on into land
-        room = max(min(lowest + levels.shelf_slope, select(sea - 1.0, 3.4e38, sent == 0.0)) - out.terrain, 0.0);
+        // level unless the cell sends nothing and has 3 or more land neighbours: a lagoon closed by land fills on into land,
+        // a pit on the shelf does not become a one-cell island
+        room = max(min(lowest + levels.shelf_slope, select(sea - 1.0, 3.4e38, sent == 0.0 && land_nb >= 3u)) - out.terrain, 0.0);
     } else if (sent == 0.0) {
         // a land pit fills to its spill, or to the lake surface when it lies in a lake
         room = max(max(surface[cell].x, lowest + 1.0e-3) - out.terrain, 0.0);
