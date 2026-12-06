@@ -1,4 +1,6 @@
 use kiss3d::context::Context;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use wgpu::util::DeviceExt;
 
 #[allow(unused_imports)]
@@ -12,6 +14,8 @@ const MAX_GROUPS_X: u32 = 65535;
 // f87f70b: uplift per step at the top start cell (world height 500);; slope cap per chord at world height 1, ws 1
 const TOP_UPLIFT: f32 = 12.5;
 const SLOPE_CAP: f32 = 28.87;
+// steps between ledger copies for the HUD
+const LEDGER_EVERY: u32 = 30;
 const STREAM_EROSION_WGSL: &str = include_str!("shaders/stream_erosion.wgsl");
 
 #[repr(C)]
@@ -49,6 +53,11 @@ pub struct TerrainCopy {
     pub fold: wgpu::ComputePipeline,
     // totals of uplift, eroded, kept on land, kept at sea, exported, transit change;; Kahan terms at 8..13
     pub ledger: wgpu::Buffer,
+    // the last totals that arrived and the step they belong to;; the copy in flight
+    pub ledger_seen: Option<(u32, [f32; 6])>,
+    ledger_asked: Option<u32>,
+    ledger_ready: Arc<AtomicBool>,
+    ledger_staging: wgpu::Buffer,
     pub bind_groups: [wgpu::BindGroup; 2],
     pub cell_count: u32,
     pub cells: [wgpu::Buffer; 2],
@@ -273,6 +282,12 @@ impl TerrainCopy {
             })
         };
         let groups = [bind(&cells[0], &cells[1]), bind(&cells[1], &cells[0])];
+        let ledger_staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("erosion_ledger_staging"),
+            size: 24,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("erosion_height_readback"),
             size: std::mem::size_of::<f32>() as u64,
@@ -285,6 +300,10 @@ impl TerrainCopy {
             sediment,
             fold,
             ledger,
+            ledger_seen: None,
+            ledger_asked: None,
+            ledger_ready: Arc::new(AtomicBool::new(false)),
+            ledger_staging,
             bind_groups: groups,
             cell_count,
             cells,
@@ -337,6 +356,39 @@ impl TerrainCopy {
         context.queue.submit([encoder.finish()]);
         self.read_slot ^= 1;
         self.steps += 1;
+    }
+
+    // every LEDGER_EVERY steps the totals are copied and mapped;; never waits, the HUD keeps the last that arrived
+    pub fn poll_ledger(&mut self) {
+        let context = Context::get();
+        if let Some(at) = self.ledger_asked {
+            let _ = context.device.poll(wgpu::PollType::Poll);
+            if !self.ledger_ready.swap(false, Ordering::AcqRel) {
+                return;
+            }
+            let bytes = self.ledger_staging.slice(..).get_mapped_range();
+            let mut totals = [0.0f32; 6];
+            for (total, b) in totals.iter_mut().zip(bytes.chunks_exact(4)) {
+                *total = f32::from_ne_bytes(b.try_into().unwrap());
+            }
+            drop(bytes);
+            self.ledger_staging.unmap();
+            self.ledger_seen = Some((at, totals));
+            self.ledger_asked = None;
+        } else if self.steps % LEDGER_EVERY == 0
+            && self.ledger_seen.is_none_or(|s| s.0 != self.steps)
+        {
+            let mut encoder = context.device.create_command_encoder(&Default::default());
+            encoder.copy_buffer_to_buffer(&self.ledger, 0, &self.ledger_staging, 0, 24);
+            context.queue.submit([encoder.finish()]);
+            let ready = self.ledger_ready.clone();
+            self.ledger_staging
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |r| {
+                    ready.store(r.is_ok(), Ordering::Release)
+                });
+            self.ledger_asked = Some(self.steps);
+        }
     }
 
     pub fn latest_slot(&self) -> u32 {

@@ -801,6 +801,20 @@ pub async fn render_hex_pipeline(pipeline: &HexWorldPipelineRenderStruct) {
         let mode = if draw.showing_erosion() { "erosion" } else { "noise" };
         let steps = format!("steps {}  {mode}", erosion.terrain_copy.steps);
         window.draw_text(&steps, Vec2::new(16.0, 16.0), HOVER_TEXT_SCALE, &font, WHITE);
+        erosion.terrain_copy.poll_ledger();
+        if let Some((at, l)) = erosion.terrain_copy.ledger_seen {
+            // volumes in height units times mean chord squared;; closure checks the sediment, f32 sums
+            let closure = (l[5] - l[1] + l[2] + l[3] + l[4]) / l[0].max(f32::MIN_POSITIVE);
+            let lines = [
+                format!("ledger at step {at}  closure {closure:+.1e} of uplift (f32)"),
+                format!("uplift {:.3e}  eroded {:.3e}  in transit {:.3e}", l[0], l[1], l[5]),
+                format!("deposited land {:.3e}  sea {:.3e}  exported {:.3e}", l[2], l[3], l[4]),
+            ];
+            for (row, line) in lines.iter().enumerate() {
+                let at = Vec2::new(16.0, 64.0 + 32.0 * row as f32);
+                window.draw_text(line, at, 0.6 * HOVER_TEXT_SCALE, &font, WHITE);
+            }
+        }
         if let Some(cell) = view.borrow().hover_cell {
             let rot = view.borrow().rig.rotation();
             let boundary = hex_boundary(pipeline, cell, rot);
