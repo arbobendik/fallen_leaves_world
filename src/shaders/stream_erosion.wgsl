@@ -4,7 +4,7 @@
 // weights: w_i = s_i^4 / sum s_k^4 over lower neighbours, s_i = (h - h_i) / chord_i (multiple flow direction, p = 4, Schott 2023)
 // erode: a = cell area + the neighbours' a times their weight toward this cell (drainage moves one ring per step)
 //   h' = (h + u + f * hr) / (1 + f), f = K_DT * sqrt(a) / cr, hr and cr the weighted receiver height and chord (stream power
-//   m 1/2 n 1, implicit in the cell, receivers from the step start, f87f70b's K_DT and uplift), clamped to sea level, the
+//   m 1/2 n 1, implicit in the cell, receivers from the step start, f87f70b's K_DT and uplift / 4), clamped to sea level, the
 //   receivers less the slope cap and the uplifted height;; only on start land still land;; eroded volume goes to carry
 // sediment: the load (a volume) moves one ring per step along the weights with the eroded volume added where it was eroded
 //   land keeps none of it (deposition is G = 0 for now) unless the cell has no lower neighbour, where it fills up to 1e-3
@@ -12,7 +12,8 @@
 // ledger: sediment sums settle's 6 values per workgroup into partials, fold adds them to the totals (Kahan, compensation 8..13)
 // chord 1 is the mean spacing;; cell area = sqrt(3)/2 * mean chord^2;; -1 neighbor slot is empty
 
-const K_DT: f32 = 0.375;
+// a quarter of f87f70b's 0.375 per step: shorter steps keep the uplift plateau low and the channels off the hex axes
+const K_DT: f32 = 0.09375;
 const HEX_AREA: f32 = 0.866025403784;
 
 struct Cell {

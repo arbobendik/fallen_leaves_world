@@ -11,8 +11,9 @@ const MISSING_SLOT: u32 = u32::MAX;
 const COPY_WORKGROUP: u32 = 64;
 // wgpu's default max_compute_workgroups_per_dimension
 const MAX_GROUPS_X: u32 = 65535;
-// f87f70b: uplift per step at the top start cell (world height 500);; slope cap per chord at world height 1, ws 1
-const TOP_UPLIFT: f32 = 12.5;
+// uplift per step at the top start cell (world height 500), a quarter of f87f70b's 12.5 like K_DT;;
+// f87f70b's slope cap per chord at world height 1, ws 1
+const TOP_UPLIFT: f32 = 3.125;
 const SLOPE_CAP: f32 = 28.87;
 // steps between ledger copies for the HUD
 const LEDGER_EVERY: u32 = 30;
@@ -633,7 +634,7 @@ fn build_erosion_host(pipeline: &HexWorldPipelineRenderStruct) -> ErosionHost {
     for curr_idx in 0..n {
         terrain[curr_idx] = pipeline.global_noise_data[height_idx + curr_idx];
     }
-    // f87f70b's uplift per step on start land: TOP_UPLIFT at the highest cell, scaled by height above sea
+    // uplift per step on start land as f87f70b: TOP_UPLIFT at the highest cell, scaled by height above sea
     let sea = pipeline.water_lvl as f32;
     let top = terrain.iter().cloned().fold(sea, f32::max);
     let lift = TOP_UPLIFT * pipeline.world_height / 500.0 / (top - sea);
