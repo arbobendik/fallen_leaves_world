@@ -12,9 +12,8 @@
 // ledger: sediment sums settle's 6 values per workgroup into partials, fold adds them to the totals (Kahan, compensation 8..13)
 // chord 1 is the mean spacing;; cell area = sqrt(3)/2 * mean chord^2;; -1 neighbor slot is empty
 
-// calibration: f87f70b's 0.375 / 64, so land holds while watched without uplift;; to be set from the oracle (run J:
-// at most 15 % of the above-sea land volume lost by step 1000)
-const K_DT: f32 = 0.005859375;
+// a quarter of f87f70b's 0.375 per step;; the critical stream power, not the rate, keeps the land while watched
+const K_DT: f32 = 0.09375;
 const HEX_AREA: f32 = 0.866025403784;
 
 struct Cell {
@@ -30,7 +29,8 @@ struct Levels {
     sea_level: f32,
     slope_cap: f32,
     top_uplift: f32,
-    _pad2: f32,
+    // critical stream power: no detachment while sqrt(a) * s stays under it (Tucker and Bras 2000)
+    theta_c: f32,
 }
 
 @group(0) @binding(0) var<storage, read> src_cells: array<Cell>;
@@ -127,7 +127,9 @@ fn erode(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) 
     var eroded = lifted;
     if (land && recv.z > 0.0) {
         let f = K_DT * sqrt(max(out.water, area)) / recv.y;
-        eroded = min(max(min((lifted + f * recv.x) / (1.0 + f), recv.x + levels.slope_cap * recv.y), sea), lifted);
+        // toward the graded height theta_c / sqrt(a) per chord above the receivers, never up
+        let graded = recv.x + levels.theta_c / sqrt(max(out.water, area)) * recv.y;
+        eroded = min(max(min((lifted + f * graded) / (1.0 + f), recv.x + levels.slope_cap * recv.y), sea), lifted);
     }
     out.terrain = eroded;
     carry[cell] = vec2<f32>((lifted - eroded) * area, (lifted - src_cells[cell].terrain) * area);
