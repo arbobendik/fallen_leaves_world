@@ -16,6 +16,8 @@ pub const STREAM_POWER_ITERS: usize = 100;
 // receivers settle early: reroute every iteration for the first 10, then every 10th
 const REROUTE_ALWAYS: usize = 10;
 const REROUTE_EVERY: usize = 10;
+// sediment fills the sea bed up to 1 unit below sea level, as the erosion step's shelf rule: the coastline stays where the noise put it
+const SHELF_DEPTH: f32 = 1.0;
 // sqrt(3) / 2, a hex cell's area in mean chords squared
 const HEX_AREA: f32 = 0.866025403784;
 
@@ -27,10 +29,11 @@ pub struct StreamPower {
     order: Vec<usize>,
     recv_slot: Vec<u32>,
     area: Vec<f32>,
-    // eroded volume in transit down the receiver tree, in height units times mean chords squared;; stamp marks a deposit's walk at sea
+    // eroded volume in transit down the receiver tree, in height units times mean chords squared
     pub sediment: Vec<f64>,
-    stamp: Vec<u32>,
-    walk: u32,
+    // sea cells sediment reaches, shallow to deep, each draining to its lowest sea neighbour below it (recv_slot);; basin floors u32::MAX
+    sea_order: Vec<usize>,
+    pub exported: f64,
     pub iter: usize,
 }
 
@@ -51,8 +54,8 @@ impl StreamPower {
             recv_slot: vec![0u32; n],
             area: vec![1.0f32; n],
             sediment: vec![0.0; n],
-            stamp: vec![0; n],
-            walk: 0,
+            sea_order: Vec::with_capacity(n),
+            exported: 0.0,
             iter: 0,
         }
     }
@@ -97,6 +100,23 @@ impl StreamPower {
                     }
                 }
             }
+            let mut reached = vec![false; n];
+            self.sea_order.clear();
+            for &l in order.iter() {
+                let mut c = neighbor_ids[l * 6 + recv_slot[l] as usize] as usize;
+                while sea[c] && !reached[c] {
+                    reached[c] = true;
+                    self.sea_order.push(c);
+                    let lowest = (0..6).filter(|&s| neighbor_ids[c * 6 + s] >= 0 && sea[neighbor_ids[c * 6 + s] as usize])
+                        .min_by(|&a, &b| terrain[neighbor_ids[c * 6 + a] as usize].total_cmp(&terrain[neighbor_ids[c * 6 + b] as usize]));
+                    recv_slot[c] = lowest.filter(|&s| terrain[neighbor_ids[c * 6 + s] as usize] < terrain[c]).map_or(u32::MAX, |s| s as u32);
+                    if recv_slot[c] == u32::MAX {
+                        break;
+                    }
+                    c = neighbor_ids[c * 6 + recv_slot[c] as usize] as usize;
+                }
+            }
+            self.sea_order.sort_by(|&a, &b| terrain[b].total_cmp(&terrain[a]));
             area.iter_mut().for_each(|a| *a = 1.0);
             for &c in order.iter().rev() {
                 let r = neighbor_ids[c * 6 + recv_slot[c] as usize] as usize;
@@ -122,30 +142,20 @@ impl StreamPower {
             terrain[c] = lifted.min(receiver + slope_cap * chord).max(sea_level);
             sediment[c] += (before - terrain[c]).max(0.0) as f64 * cell_area(c);
         }
-        // summits to coast: each cell hands its load to its receiver;; at sea the receiving cell's bed rises up to sea level and the
-        // rest walks on to its lowest sea neighbour not yet visited by this load (a fill rule, not a transport law);; at a dead end
-        // the rest stays in transit on that last cell, so no sea bed ever rises past sea level and the land update sees what it saw before
-        let (stamp, walk) = (&mut self.stamp, &mut self.walk);
+        // summits to coast, then sea cells shallow to deep: each cell hands its load to its receiver;; a sea cell first fills its bed up to
+        // SHELF_DEPTH below sea level;; a basin floor exports what it cannot hold (the ocean here cannot take what uplift feeds in)
         for &c in order.iter().rev() {
-            let edge = c * 6 + recv_slot[c] as usize;
-            let (mut load, mut at) = (std::mem::take(&mut sediment[c]), neighbor_ids[edge] as usize);
-            if !sea[at] {
-                sediment[at] += load;
-                continue;
+            let r = neighbor_ids[c * 6 + recv_slot[c] as usize] as usize;
+            sediment[r] += std::mem::take(&mut sediment[c]);
+        }
+        for &c in self.sea_order.iter() {
+            let fill = (sediment[c] / cell_area(c)).min((sea_level - SHELF_DEPTH - terrain[c]).max(0.0) as f64);
+            terrain[c] += fill as f32;
+            let rest = std::mem::take(&mut sediment[c]) - fill * cell_area(c);
+            match recv_slot[c] {
+                u32::MAX => self.exported += rest,
+                s => sediment[neighbor_ids[c * 6 + s as usize] as usize] += rest,
             }
-            *walk += 1;
-            stamp[at] = *walk;
-            loop {
-                let fill = (load / cell_area(at)).min(((sea_level - terrain[at]).max(0.0)) as f64);
-                terrain[at] += fill as f32;
-                load -= fill * cell_area(at);
-                let next = (0..6).map(|s| neighbor_ids[at * 6 + s]).filter(|&nb| nb >= 0 && sea[nb as usize] && stamp[nb as usize] != *walk);
-                match next.min_by(|&a, &b| terrain[a as usize].total_cmp(&terrain[b as usize])) {
-                    Some(nb) if load > 0.0 => (at, stamp[nb as usize]) = (nb as usize, *walk),
-                    _ => break,
-                }
-            }
-            sediment[at] += load;
         }
         self.iter += 1;
     }
