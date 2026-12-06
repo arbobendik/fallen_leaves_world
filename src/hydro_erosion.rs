@@ -23,9 +23,10 @@ const SLOPE_CAP: f32 = 28.87;
 const THETA_C: f32 = 22.0;
 // sea bed slope 1/1000 in height units per radian of chord (radius 6371 km, 20 m per height unit)
 const SHELF_SLOPE: f32 = 318.55;
-// calibration: transport capacity per drainage area and unit slope at world height 1 and ws 1, set so a river keeps
-// about 18 % of the eroded load on land at ws 579 (the former S_FULL 17);; it scales with ws / world height like slopes
-const CAPACITY: f32 = 0.062158;
+// calibration: transport capacity per drainage area and unit slope at ws 1, set so a river keeps about 18 % of the
+// eroded load on land at ws 579 (the former S_FULL 17);; drainage times slope goes as ws * world height and loads as
+// ws^2 * world height, so it scales with ws alone
+const CAPACITY: f32 = 1.24316e-4;
 // steps between ledger copies for the HUD
 const LEDGER_EVERY: u32 = 30;
 const STREAM_EROSION_WGSL: &str = include_str!("shaders/stream_erosion.wgsl");
@@ -160,7 +161,7 @@ pub fn create_erosion_buffers(pipeline: &HexWorldPipelineRenderStruct) -> Erosio
             THETA_C,
             // mean chord of the unit sphere, sqrt(4 pi / n) radians
             SHELF_SLOPE * (4.0 * std::f32::consts::PI / host.terrain.len() as f32).sqrt(),
-            CAPACITY * pipeline.ws as f32 / pipeline.world_height,
+            CAPACITY * pipeline.ws as f32,
         ],
     );
     let mut buffers = ErosionBuffers {
