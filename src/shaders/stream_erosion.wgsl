@@ -210,7 +210,7 @@ fn settle(cell: u32) -> array<f32, 6> {
 }
 
 // lift raises W by the cell's uplift, a lake (W above the bed) by the top uplift so it never falls under a spill rising faster;;
-// fill_xy and fill_yx then move W one ring per pass between the halves: W' = max(h + u, min(W, min_nb W + PD_EPS)), W = h at sea
+// fill_xy and fill_yx then move W one ring per pass between the halves: W' = max(h + u, min(W, min_nb W + PD_EPS)) on land
 @compute @workgroup_size(64)
 fn lift(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
     let cell = cell_index(id, groups);
@@ -220,22 +220,25 @@ fn lift(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) g
     let c = src_cells[cell];
     let w = surface[cell].x;
     let up = select(c.uplift, levels.top_uplift, c.uplift > 0.0 && w > c.terrain + 1.0e-4);
-    surface[cell].x = select(max(w + up, c.terrain + c.uplift), c.terrain, c.terrain <= levels.sea_level);
+    surface[cell].x = select(max(w + up, c.terrain + c.uplift), max(w, c.terrain), c.terrain <= levels.sea_level);
 }
 
+// at sea the surface routes the load across a filled shelf: beds deeper than 1 under sea level are its outlets, a shelf cell takes
+// its lowest sea neighbour + PD_EPS both up and down, never above sea level, so a shelf closed off from deep water stays flat
 fn fill(cell: u32, from_y: bool) -> f32 {
     let c = src_cells[cell];
-    if (c.terrain <= levels.sea_level) {
+    let sea = c.terrain <= levels.sea_level;
+    if (c.terrain < levels.sea_level - 1.0 - 1.0e-3) {
         return c.terrain;
     }
-    var w = select(surface[cell].x, surface[cell].y, from_y);
+    var w = select(select(surface[cell].x, surface[cell].y, from_y), 3.4e38, sea);
     for (var slot = 0u; slot < 6u; slot++) {
         let nb = neighbor_ids[cell * 6u + slot];
-        if (nb >= 0) {
+        if (nb >= 0 && (!sea || src_cells[u32(nb)].terrain <= levels.sea_level)) {
             w = min(w, select(surface[u32(nb)].x, surface[u32(nb)].y, from_y) + PD_EPS);
         }
     }
-    return max(c.terrain + c.uplift, w);
+    return select(max(c.terrain + c.uplift, w), select(clamp(w, c.terrain, levels.sea_level), c.terrain, w > 3.0e38), sea);
 }
 
 @compute @workgroup_size(64)
