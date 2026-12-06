@@ -1,5 +1,5 @@
-// one thread per cell;; workgroup 64 = COPY_WORKGROUP;; same bindings as copy_terrain.wgsl
-// cell = height h, drainage area a (water slot), sediment in transit (sediment slot), uplift per step u (hardness slot), weights w[6] (flux slot)
+// one thread per cell;; workgroup 64 = COPY_WORKGROUP
+// cell = height h, drainage area a (water slot), sediment in transit (sediment slot), uplift per step u, weights w[6] (flux slot)
 // a step is the passes weights (src -> dst), erode (dst -> src) and sediment (src -> dst)
 // weights: w_i = s_i^4 / sum s_k^4 over lower neighbours, s_i = (h - h_i) / chord_i (multiple flow direction, p = 4, Schott 2023)
 // erode: a = cell area + the neighbours' a times their weight toward this cell (drainage moves one ring per step)
@@ -20,7 +20,7 @@ struct Cell {
     terrain: f32,
     water: f32,
     sediment: f32,
-    hardness: f32,
+    uplift: f32,
     flux: array<f32, 6>,
 }
 
@@ -119,9 +119,9 @@ fn erode(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) 
         }
     }
     out.water = select(0.0, area + inflow, land);
-    let lifted = out.terrain + out.hardness;
+    let lifted = out.terrain + out.uplift;
     var eroded = lifted;
-    if (out.hardness > 0.0 && land && recv.z > 0.0) {
+    if (out.uplift > 0.0 && land && recv.z > 0.0) {
         let f = K_DT * sqrt(max(out.water, area)) / recv.y;
         eroded = min(max(min((lifted + f * recv.x) / (1.0 + f), recv.x + levels.slope_cap * recv.y), sea), lifted);
     }

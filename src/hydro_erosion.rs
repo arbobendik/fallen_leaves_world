@@ -25,7 +25,7 @@ struct GpuCell {
     terrain: f32,
     water: f32,
     sediment: f32,
-    hardness: f32,
+    uplift: f32,
     flux: [f32; 6],
 }
 
@@ -33,7 +33,7 @@ pub struct ErosionStateBuffers {
     pub terrain: wgpu::Buffer,
     pub water: wgpu::Buffer,
     pub sediment: wgpu::Buffer,
-    pub hardness: wgpu::Buffer,
+    pub uplift: wgpu::Buffer,
     pub flux: wgpu::Buffer,
 }
 
@@ -78,7 +78,7 @@ struct ErosionHost {
     terrain: Vec<f32>,
     water: Vec<f32>,
     sediment: Vec<f32>,
-    hardness: Vec<f32>,
+    uplift: Vec<f32>,
     flux: Vec<f32>,
 }
 
@@ -205,7 +205,7 @@ impl TerrainCopy {
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("copy_terrain"),
+            label: Some("stream_erosion"),
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
@@ -398,7 +398,7 @@ impl TerrainCopy {
 
     fn dispatch(&self, encoder: &mut wgpu::CommandEncoder, read_slot: usize) {
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("copy_terrain"),
+            label: Some("stream_erosion"),
             timestamp_writes: None,
         });
         // rows of at most MAX_GROUPS_X workgroups;; the shader rebuilds the cell index from both axes
@@ -521,7 +521,7 @@ fn pack_cells(host: &ErosionHost) -> Vec<GpuCell> {
             terrain: host.terrain[idx],
             water: host.water[idx],
             sediment: host.sediment[idx],
-            hardness: host.hardness[idx],
+            uplift: host.uplift[idx],
             flux,
         });
     }
@@ -550,10 +550,10 @@ fn upload_state(device: &wgpu::Device, which: &str, host: &ErosionHost) -> Erosi
             &host.sediment,
             usage,
         ),
-        hardness: upload(
+        uplift: upload(
             device,
-            &format!("erosion_hardness_{which}"),
-            &host.hardness,
+            &format!("erosion_uplift_{which}"),
+            &host.uplift,
             usage,
         ),
         flux: upload(device, &format!("erosion_flux_{which}"), &host.flux, usage),
@@ -648,7 +648,7 @@ fn build_erosion_host(pipeline: &HexWorldPipelineRenderStruct) -> ErosionHost {
         terrain,
         water,
         sediment: vec![0.0; n],
-        hardness: uplift,
+        uplift,
         flux: vec![0.0; n * 6],
     }
 }

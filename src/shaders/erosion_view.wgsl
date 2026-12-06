@@ -35,7 +35,7 @@ struct Cell {
     terrain: f32,
     water: f32,
     sediment: f32,
-    hardness: f32,
+    uplift: f32,
     flux: array<f32, 6>,
 }
 
