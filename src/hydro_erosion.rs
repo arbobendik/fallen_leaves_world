@@ -46,6 +46,9 @@ pub struct TerrainCopy {
     pub weights: wgpu::ComputePipeline,
     pub erode: wgpu::ComputePipeline,
     pub sediment: wgpu::ComputePipeline,
+    pub fold: wgpu::ComputePipeline,
+    // totals of uplift, eroded, kept on land, kept at sea, exported, transit change;; Kahan terms at 8..13
+    pub ledger: wgpu::Buffer,
     pub bind_groups: [wgpu::BindGroup; 2],
     pub cell_count: u32,
     pub cells: [wgpu::Buffer; 2],
@@ -122,7 +125,10 @@ pub fn create_erosion_buffers(pipeline: &HexWorldPipelineRenderStruct) -> Erosio
         &pipe_length,
         &reverse_slot,
         host.terrain.len() as u32,
-        [pipeline.water_lvl as f32, SLOPE_CAP * pipeline.world_height / pipeline.ws as f32],
+        [
+            pipeline.water_lvl as f32,
+            SLOPE_CAP * pipeline.world_height / pipeline.ws as f32,
+        ],
     );
     let mut buffers = ErosionBuffers {
         neighbor_ids,
@@ -138,6 +144,9 @@ pub fn create_erosion_buffers(pipeline: &HexWorldPipelineRenderStruct) -> Erosio
     for cells in &buffers.terrain_copy.cells {
         context.queue.write_buffer(cells, 0, pod_bytes(&packed));
     }
+    context
+        .queue
+        .write_buffer(&buffers.terrain_copy.ledger, 0, pod_bytes(&[0.0f32; 16]));
     buffers.terrain_copy.steps = 0;
     buffers.terrain_copy.read_slot = 0;
     if let Some(err) = block_on(error_scope.pop()) {
@@ -172,7 +181,7 @@ impl TerrainCopy {
             // 3 -> pipe lengths
             // 4 -> reverse slots
             // 5 -> sea level, slope cap
-            // 6 -> volume each cell eroded, then volume it exported this step
+            // 6 -> volume each cell eroded and took as uplift this step;; 7 -> ledger per workgroup;; 8 -> totals
             entries: &[
                 storage_entry(0, true),
                 storage_entry(1, false),
@@ -181,6 +190,8 @@ impl TerrainCopy {
                 storage_entry(4, true),
                 uniform_entry(5),
                 storage_entry(6, false),
+                storage_entry(7, false),
+                storage_entry(8, false),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -199,6 +210,12 @@ impl TerrainCopy {
             })
         };
         let (weights, erode, sediment) = (entry("weights"), entry("erode"), entry("sediment"));
+        let fold = entry("fold");
+        let partials = vec![0.0f32; cell_count.div_ceil(COPY_WORKGROUP) as usize * 6];
+        let usage = wgpu::BufferUsages::STORAGE;
+        let partials = upload(device, "erosion_partials", &partials, usage);
+        let copy = wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST;
+        let ledger = upload(device, "erosion_ledger", &[0.0f32; 16], usage | copy);
         let carry = upload(
             device,
             "erosion_sediment_carry",
@@ -244,6 +261,14 @@ impl TerrainCopy {
                         binding: 6,
                         resource: carry.as_entire_binding(),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: partials.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 8,
+                        resource: ledger.as_entire_binding(),
+                    },
                 ],
             })
         };
@@ -258,6 +283,8 @@ impl TerrainCopy {
             weights,
             erode,
             sediment,
+            fold,
+            ledger,
             bind_groups: groups,
             cell_count,
             cells,
@@ -334,6 +361,8 @@ impl TerrainCopy {
         pass.set_pipeline(&self.sediment);
         pass.set_bind_group(0, &self.bind_groups[read_slot], &[]);
         pass.dispatch_workgroups(groups.div_ceil(rows), rows, 1);
+        pass.set_pipeline(&self.fold);
+        pass.dispatch_workgroups(1, 1, 1);
     }
 }
 

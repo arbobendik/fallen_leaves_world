@@ -9,6 +9,7 @@
 // sediment: the load (a volume) moves one ring per step along the weights with the eroded volume added where it was eroded
 //   land keeps none of it (deposition is G = 0 for now) unless the cell has no lower neighbour, where it fills up to 1e-3
 //   above the lowest neighbour;; sea beds fill up to 1 below sea level and a sea bed with no lower neighbour exports the rest
+// ledger: sediment sums settle's 6 values per workgroup into partials, fold adds them to the totals (Kahan, compensation 8..13)
 // chord 1 is the mean spacing;; cell area = sqrt(3)/2 * mean chord^2;; -1 neighbor slot is empty
 
 const K_DT: f32 = 0.375;
@@ -37,6 +38,22 @@ struct Levels {
 @group(0) @binding(4) var<storage, read> reverse_slot: array<u32>;
 @group(0) @binding(5) var<uniform> levels: Levels;
 @group(0) @binding(6) var<storage, read_write> carry: array<vec2<f32>>;
+@group(0) @binding(7) var<storage, read_write> partials: array<array<f32, 6>>;
+@group(0) @binding(8) var<storage, read_write> ledger: array<f32, 16>;
+
+var<workgroup> sums: array<array<f32, 6>, 64>;
+
+fn reduce_rows(lid: u32) {
+    for (var stride = 32u; stride > 0u; stride >>= 1u) {
+        workgroupBarrier();
+        if (lid < stride) {
+            for (var k = 0u; k < 6u; k++) {
+                sums[lid][k] += sums[lid + stride][k];
+            }
+        }
+    }
+    workgroupBarrier();
+}
 
 fn cell_index(id: vec3<u32>, groups: vec3<u32>) -> u32 {
     return id.x + id.y * groups.x * 64u;
@@ -108,16 +125,47 @@ fn erode(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) 
         eroded = min(max(min((lifted + f * recv.x) / (1.0 + f), recv.x + levels.slope_cap * recv.y), sea), lifted);
     }
     out.terrain = eroded;
-    carry[cell] = vec2<f32>((lifted - eroded) * area, 0.0);
+    carry[cell] = vec2<f32>((lifted - eroded) * area, (lifted - src_cells[cell].terrain) * area);
     dst_cells[cell] = out;
 }
 
 @compute @workgroup_size(64)
-fn sediment(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+fn sediment(
+    @builtin(global_invocation_id) id: vec3<u32>,
+    @builtin(num_workgroups) groups: vec3<u32>,
+    @builtin(workgroup_id) wid: vec3<u32>,
+    @builtin(local_invocation_index) lid: u32,
+) {
     let cell = cell_index(id, groups);
-    if (cell >= arrayLength(&src_cells)) {
-        return;
+    sums[lid] = array<f32, 6>();
+    if (cell < arrayLength(&src_cells)) {
+        sums[lid] = settle(cell);
     }
+    reduce_rows(lid);
+    if (lid == 0u && wid.x + wid.y * groups.x < arrayLength(&partials)) {
+        partials[wid.x + wid.y * groups.x] = sums[0];
+    }
+}
+
+@compute @workgroup_size(64)
+fn fold(@builtin(local_invocation_index) lid: u32) {
+    sums[lid] = array<f32, 6>();
+    for (var group = lid; group < arrayLength(&partials); group += 64u) {
+        for (var k = 0u; k < 6u; k++) {
+            sums[lid][k] += partials[group][k];
+        }
+    }
+    reduce_rows(lid);
+    if (lid < 6u) {
+        let y = sums[0][lid] - ledger[8u + lid];
+        let total = ledger[lid] + y;
+        ledger[8u + lid] = (total - ledger[lid]) - y;
+        ledger[lid] = total;
+    }
+}
+
+// uplift, eroded, kept on land, kept at sea, exported, transit change
+fn settle(cell: u32) -> array<f32, 6> {
     var out = src_cells[cell];
     let sea = levels.sea_level;
     let area = cell_area(cell);
@@ -143,8 +191,11 @@ fn sediment(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroup
     let raised = out.terrain + min(load, room * area) / area;
     let kept = (raised - out.terrain) * area;
     let exported = select(0.0, load - kept, out.terrain <= sea && sent == 0.0 && load > room * area);
+    let land = out.terrain > sea;
+    let before = out.sediment;
     out.terrain = raised;
     out.sediment = load - kept - exported;
-    carry[cell] = vec2<f32>(0.0, exported);
     dst_cells[cell] = out;
+    let e = carry[cell];
+    return array<f32, 6>(e.y, e.x, select(0.0, kept, land), select(kept, 0.0, land), exported, out.sediment - before);
 }
