@@ -184,7 +184,13 @@ pub fn create_erosion_buffers(pipeline: &HexWorldPipelineRenderStruct) -> Erosio
     buffers.terrain_copy.steps = 0;
     buffers.terrain_copy.read_slot = 0;
     // the lake surface starts at the bed at sea and above everything on land, then fills down to the spills
-    let start: Vec<f32> = host.terrain.iter().flat_map(|&h| [if h > pipeline.water_lvl as f32 { 1.0e9 } else { h }; 2]).collect();
+    // a shelf (sea - 1 - 1e-3 <= h <= sea) starts at sea level, so the passes only bring it down from its outlets
+    let sea = pipeline.water_lvl as f32;
+    let start: Vec<f32> = host
+        .terrain
+        .iter()
+        .flat_map(|&h| [if h > sea { 1.0e9 } else if h >= sea - 1.0 - 1.0e-3 { sea } else { h }; 2])
+        .collect();
     context.queue.write_buffer(&buffers.terrain_copy.surface, 0, pod_bytes(&start));
     // filled over the first frames by fill_start, not in one blocking submit;; worker 2's oracle converged in 258 passes
     // at ws 579, so ws / 2 passes
