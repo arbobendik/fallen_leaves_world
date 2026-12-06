@@ -27,6 +27,10 @@ pub struct StreamPower {
     order: Vec<usize>,
     recv_slot: Vec<u32>,
     area: Vec<f32>,
+    // eroded volume in transit down the receiver tree, in height units times mean chords squared;; stamp marks a deposit's walk at sea
+    pub sediment: Vec<f64>,
+    stamp: Vec<u32>,
+    walk: u32,
     pub iter: usize,
 }
 
@@ -46,6 +50,9 @@ impl StreamPower {
             order: Vec::with_capacity(n),
             recv_slot: vec![0u32; n],
             area: vec![1.0f32; n],
+            sediment: vec![0.0; n],
+            stamp: vec![0; n],
+            walk: 0,
             iter: 0,
         }
     }
@@ -98,13 +105,47 @@ impl StreamPower {
                 }
             }
         }
+        // a cell's area from its own chords, as the erosion shader's cell_area
+        let cell_area = |c: usize| {
+            let chords = pipe_length[c * 6..c * 6 + 6].iter().filter(|l| **l > 0.0);
+            let mean = chords.clone().sum::<f32>() / chords.count() as f32;
+            (HEX_AREA * mean * mean) as f64
+        };
+        let sediment = &mut self.sediment;
         for &c in order.iter() {
             let edge = c * 6 + recv_slot[c] as usize;
             let chord = pipe_length[edge];
             let receiver = terrain[neighbor_ids[edge] as usize].max(sea_level);
             let f = K_DT * (HEX_AREA * area[c]).sqrt() / chord;
             let lifted = (terrain[c] + uplift[c] + f * receiver) / (1.0 + f);
+            let before = terrain[c] + uplift[c];
             terrain[c] = lifted.min(receiver + slope_cap * chord).max(sea_level);
+            sediment[c] += (before - terrain[c]).max(0.0) as f64 * cell_area(c);
+        }
+        // summits to coast: each cell hands its load to its receiver;; at sea the receiving cell's bed rises up to sea level and the
+        // rest walks on to its lowest sea neighbour not yet visited by this load (a fill rule, not a transport law);; at a dead end
+        // the rest stays in transit on that last cell, so no sea bed ever rises past sea level and the land update sees what it saw before
+        let (stamp, walk) = (&mut self.stamp, &mut self.walk);
+        for &c in order.iter().rev() {
+            let edge = c * 6 + recv_slot[c] as usize;
+            let (mut load, mut at) = (std::mem::take(&mut sediment[c]), neighbor_ids[edge] as usize);
+            if !sea[at] {
+                sediment[at] += load;
+                continue;
+            }
+            *walk += 1;
+            stamp[at] = *walk;
+            loop {
+                let fill = (load / cell_area(at)).min(((sea_level - terrain[at]).max(0.0)) as f64);
+                terrain[at] += fill as f32;
+                load -= fill * cell_area(at);
+                let next = (0..6).map(|s| neighbor_ids[at * 6 + s]).filter(|&nb| nb >= 0 && sea[nb as usize] && stamp[nb as usize] != *walk);
+                match next.min_by(|&a, &b| terrain[a as usize].total_cmp(&terrain[b as usize])) {
+                    Some(nb) if load > 0.0 => (at, stamp[nb as usize]) = (nb as usize, *walk),
+                    _ => break,
+                }
+            }
+            sediment[at] += load;
         }
         self.iter += 1;
     }
