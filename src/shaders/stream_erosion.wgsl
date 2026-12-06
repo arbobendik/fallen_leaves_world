@@ -10,6 +10,7 @@
 //   land keeps none of it (deposition is G = 0 for now) unless the cell has no lower neighbour, where it fills up to 1e-3
 //   above the lowest neighbour;; at sea it settles up to the shelf slope above the lowest neighbour, at most 1 below sea level
 //   except in a closed basin, and nothing is exported
+// lakes: weights and drainage follow the lake surface W, erode stops under standing water, settle fills a lake to W
 // ledger: sediment sums settle's 6 values per workgroup into partials, fold adds them to the totals (Kahan, compensation 8..13)
 // chord 1 is the mean spacing;; cell area = sqrt(3)/2 * mean chord^2;; -1 neighbor slot is empty
 
@@ -90,7 +91,7 @@ fn weights(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups
         let nb = neighbor_ids[cell * 6u + slot];
         out.flux[slot] = 0.0;
         if (nb >= 0) {
-            let s = (out.terrain - src_cells[u32(nb)].terrain) / pipe_length[cell * 6u + slot];
+            let s = (surface[cell].x - surface[u32(nb)].x) / pipe_length[cell * 6u + slot];
             if (s > 0.0) {
                 out.flux[slot] = (s * s) * (s * s);
                 sum += out.flux[slot];
@@ -122,13 +123,14 @@ fn erode(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) 
             let other = src_cells[u32(nb)];
             inflow += other.flux[reverse_slot[cell * 6u + slot]] * other.water;
             let w = out.flux[slot];
-            recv += select(vec3<f32>(0.0), w * vec3<f32>(max(other.terrain, sea), pipe_length[cell * 6u + slot], 1.0), w > 0.0);
+            recv += select(vec3<f32>(0.0), w * vec3<f32>(max(surface[u32(nb)].x, sea), pipe_length[cell * 6u + slot], 1.0), w > 0.0);
         }
     }
     out.water = select(0.0, area + inflow, land);
     let lifted = out.terrain + out.uplift;
     var eroded = lifted;
-    if (land && recv.z > 0.0) {
+    // no erosion under standing water
+    if (land && recv.z > 0.0 && surface[cell].x <= lifted) {
         let f = K_DT * sqrt(max(out.water, area)) / recv.y;
         // toward the graded height theta_c / sqrt(a) per chord above the receivers, never up
         let graded = recv.x + levels.theta_c / sqrt(max(out.water, area)) * recv.y;
@@ -200,6 +202,9 @@ fn settle(cell: u32) -> array<f32, 6> {
     } else if (sent == 0.0) {
         // a land pit fills to its spill
         room = max(lowest + 1.0e-3 - out.terrain, 0.0);
+    } else {
+        // a lake (no erosion there this step) fills with sediment up to its surface
+        room = select(0.0, max(surface[cell].x - out.terrain, 0.0), carry[cell].x <= 0.0);
     }
     let raised = out.terrain + min(load, room * area) / area;
     let kept = (raised - out.terrain) * area;
