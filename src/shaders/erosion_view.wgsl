@@ -227,7 +227,7 @@ fn vertex_lift(position: vec3<f32>, tex_coord: vec2<f32>) -> f32 {
 // display of the routed discharge and the load in transit, not a water depth: drainage area a (water slot) from
 // RIVER_AREA cells tints blue up to full at 100x that, and the transit load per cell area (sediment slot) turns the
 // river brown as it nears LOAD_FULL height units
-const RIVER_AREA: f32 = 100.0;
+const RIVER_AREA: f32 = 10.0;
 const LOAD_FULL: f32 = 2.0;
 
 fn flow_tint(cell: Cell) -> vec3<f32> {
