@@ -208,8 +208,8 @@ fn settle(cell: u32) -> array<f32, 6> {
         // level unless the cell sends nothing: a closed basin fills on into land
         room = max(min(lowest + levels.shelf_slope, select(sea - 1.0, 3.4e38, sent == 0.0)) - out.terrain, 0.0);
     } else if (sent == 0.0) {
-        // a land pit fills to its spill
-        room = max(lowest + 1.0e-3 - out.terrain, 0.0);
+        // a land pit fills to its spill, or to the lake surface when it lies in a lake
+        room = max(max(surface[cell].x, lowest + 1.0e-3) - out.terrain, 0.0);
     } else {
         // a lake (no erosion there this step) fills with sediment up to its surface
         room = select(0.0, max(surface[cell].x - out.terrain, 0.0), carry[cell].x <= 0.0);
