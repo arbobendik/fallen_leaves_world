@@ -8,7 +8,7 @@
 //   receivers less the slope cap and the uplifted height;; only on start land still land;; eroded volume goes to carry
 // sediment: the load (a volume) moves one ring per step along the weights with the eroded volume added where it was eroded
 //   land keeps none of it (deposition is G = 0 for now) unless the cell has no lower neighbour, where it fills up to 1e-3
-//   above the lowest neighbour;; sea beds fill up to 1 below sea level and a sea bed with no lower neighbour exports the rest
+//   above the lowest neighbour;; sea beds fill up to 1 below sea level, a sea pit only to its spill, and nothing is exported
 // ledger: sediment sums settle's 6 values per workgroup into partials, fold adds them to the totals (Kahan, compensation 8..13)
 // chord 1 is the mean spacing;; cell area = sqrt(3)/2 * mean chord^2;; -1 neighbor slot is empty
 
@@ -184,19 +184,21 @@ fn settle(cell: u32) -> array<f32, 6> {
     }
     load += out.sediment * (1.0 - sent);
     var room = 0.0;
-    if (out.terrain > sea && sent == 0.0) {
-        room = max(lowest + 1.0e-3 - out.terrain, 0.0);
+    if (sent == 0.0) {
+        // a pit, on land or at sea, fills to its spill;; a sea bed never above 1 under sea level
+        let spill = lowest + 1.0e-3;
+        room = max(select(spill, min(spill, sea - 1.0), out.terrain <= sea) - out.terrain, 0.0);
     } else if (out.terrain <= sea) {
         room = max(sea - 1.0 - out.terrain, 0.0);
     }
     let raised = out.terrain + min(load, room * area) / area;
     let kept = (raised - out.terrain) * area;
-    let exported = select(0.0, load - kept, out.terrain <= sea && sent == 0.0 && load > room * area);
     let land = out.terrain > sea;
     let before = out.sediment;
     out.terrain = raised;
-    out.sediment = load - kept - exported;
+    // nothing leaves the world: what a cell cannot take stays in transit on it
+    out.sediment = load - kept;
     dst_cells[cell] = out;
     let e = carry[cell];
-    return array<f32, 6>(e.y, e.x, select(0.0, kept, land), select(kept, 0.0, land), exported, out.sediment - before);
+    return array<f32, 6>(e.y, e.x, select(0.0, kept, land), select(kept, 0.0, land), 0.0, out.sediment - before);
 }
