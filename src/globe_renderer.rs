@@ -813,17 +813,15 @@ pub async fn render_hex_pipeline(pipeline: &HexWorldPipelineRenderStruct) {
         window.draw_text(&steps, Vec2::new(16.0, 16.0), HOVER_TEXT_SCALE, &font, WHITE);
         erosion.terrain_copy.poll_ledger();
         if let Some((at, l)) = erosion.terrain_copy.ledger_seen {
-            // volumes in height units times mean chord squared;; closure checks the sediment, f32 sums
-            let closure = (l[5] - l[1] + l[2] + l[3] + l[4]) / l[0].max(l[1]).max(f32::MIN_POSITIVE);
-            let lines = [
-                format!("ledger at step {at}  closure {closure:+.1e} of uplift or erosion (f32)"),
-                format!("uplift {:.3e}  eroded {:.3e}  in transit {:.3e}", l[0], l[1], l[5]),
-                format!("deposited land {:.3e}  sea {:.3e}  exported {:.3e}", l[2], l[3], l[4]),
-            ];
-            for (row, line) in lines.iter().enumerate() {
-                let at = Vec2::new(16.0, 64.0 + 32.0 * row as f32);
-                window.draw_text(line, at, 0.6 * HOVER_TEXT_SCALE, &font, WHITE);
-            }
+            // eroded = on land + in lakes + at sea + moving, in % of the start above-sea land volume (f32 sums)
+            let pct = 100.0 / erosion.terrain_copy.start_land_volume.max(f32::MIN_POSITIVE);
+            let residual = (l[1] - l[2] - l[4] - l[3] - l[5]) / l[1].max(f32::MIN_POSITIVE);
+            let behind = erosion.terrain_copy.steps - at;
+            let line = format!(
+                "step {at} ({behind} behind): eroded {:.2} % = on land {:.2} + in lakes {:.2} + at sea {:.2} + moving {:.2}  (residual {residual:+.0e})",
+                l[1] * pct, l[2] * pct, l[4] * pct, l[3] * pct, l[5] * pct,
+            );
+            window.draw_text(&line, Vec2::new(16.0, 64.0), 0.6 * HOVER_TEXT_SCALE, &font, WHITE);
         }
         if let Some(cell) = view.borrow().hover_cell {
             let rot = view.borrow().rig.rotation();

@@ -11,7 +11,8 @@
 //   above the lowest neighbour;; at sea it settles up to the shelf slope above the lowest neighbour, at most 1 below sea level
 //   except in a lagoon closed by land (3 or more land neighbours), and nothing is exported
 // lakes: weights and drainage follow the lake surface W, erode stops under standing water, settle fills a lake to W
-// ledger: sediment sums settle's 6 values per workgroup into partials, fold adds them to the totals (Kahan, compensation 8..13)
+// ledger: sediment sums settle's 6 values (uplift the bed took, eroded, kept on land, kept at sea, kept in lakes and pits,
+//   transit change) per workgroup into partials, fold adds them to the totals (Kahan, compensation 8..13)
 // chord 1 is the mean spacing;; cell area = sqrt(3)/2 * mean chord^2;; -1 neighbor slot is empty
 
 // a quarter of f87f70b's 0.375 per step;; the critical stream power, not the rate, keeps the land while watched
@@ -178,7 +179,7 @@ fn fold(@builtin(local_invocation_index) lid: u32) {
     }
 }
 
-// uplift, eroded, kept on land, kept at sea, exported, transit change
+// uplift, eroded, kept on land, kept at sea, kept in lakes and pits, transit change
 fn settle(cell: u32) -> array<f32, 6> {
     var out = src_cells[cell];
     let sea = levels.sea_level;
@@ -205,6 +206,8 @@ fn settle(cell: u32) -> array<f32, 6> {
     load += out.sediment * (1.0 - sent);
     var room = 0.0;
     var excess = load;
+    // fills of land pits and lakes, counted apart from the river deposits
+    var lake = false;
     if (out.terrain <= sea) {
         // at sea the load settles where it arrives, up to the shelf slope above the lowest neighbour, never above 1 under sea
         // level unless the cell sends nothing and has 3 or more land neighbours: a lagoon closed by land fills on into land,
@@ -213,9 +216,11 @@ fn settle(cell: u32) -> array<f32, 6> {
     } else if (sent == 0.0) {
         // a land pit fills to its spill, or to the lake surface when it lies in a lake
         room = max(max(surface[cell].x, lowest + 1.0e-3) - out.terrain, 0.0);
+        lake = true;
     } else {
         // a lake (no erosion there this step) fills with sediment up to its surface
         room = select(0.0, max(surface[cell].x - out.terrain, 0.0), carry[cell].x <= 0.0);
+        lake = room > 0.0;
         if (room <= 0.0) {
             // a river keeps the load over its capacity, up to 1e-3 under the lowest cell draining into it
             excess = max(load - levels.capacity * max(out.water, area) * slope, 0.0);
@@ -231,7 +236,8 @@ fn settle(cell: u32) -> array<f32, 6> {
     out.sediment = load - kept;
     dst_cells[cell] = out;
     let e = carry[cell];
-    return array<f32, 6>(e.y, e.x, select(0.0, kept, land), select(kept, 0.0, land), 0.0, out.sediment - before);
+    let river = select(0.0, kept, land && !lake);
+    return array<f32, 6>(e.y, e.x, river, select(kept, 0.0, land), select(0.0, kept, lake), out.sediment - before);
 }
 
 // lift raises W by the cell's uplift, a lake (W above the bed) by the top uplift so it never falls under a spill rising faster;;

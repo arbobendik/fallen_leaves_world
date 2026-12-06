@@ -68,7 +68,7 @@ pub struct TerrainCopy {
     pub fill: [wgpu::ComputePipeline; 2],
     // lake surface W, two halves per cell (see stream_erosion.wgsl)
     pub surface: wgpu::Buffer,
-    // totals of uplift, eroded, kept on land, kept at sea, exported, transit change;; Kahan terms at 8..13
+    // totals of uplift, eroded, kept on land, kept at sea, kept in lakes and pits, transit change;; Kahan terms at 8..13
     pub ledger: wgpu::Buffer,
     // the last totals that arrived and the step they belong to;; the copy in flight
     pub ledger_seen: Option<(u32, [f32; 6])>,
@@ -82,6 +82,8 @@ pub struct TerrainCopy {
     // start-up lake fill passes still to run and in all;; callers run fill_start to the end before step
     pub fill_left: u32,
     pub fill_total: u32,
+    // above-sea land volume at the start, in the ledger's units, the HUD's 100 %
+    pub start_land_volume: f32,
     read_slot: usize,
     readback: wgpu::Buffer,
     // kept alive for the sea-level uniform
@@ -196,6 +198,13 @@ pub fn create_erosion_buffers(pipeline: &HexWorldPipelineRenderStruct) -> Erosio
     // at ws 579, so ws / 2 passes
     buffers.terrain_copy.fill_left = (pipeline.ws as u32 / 2).next_multiple_of(2);
     buffers.terrain_copy.fill_total = buffers.terrain_copy.fill_left;
+    buffers.terrain_copy.start_land_volume = (0..host.terrain.len())
+        .map(|c| {
+            let k = host.neighbor_cnt[c] as usize;
+            let mean = host.pipe_length[c * 6..c * 6 + k].iter().sum::<f32>() / k as f32;
+            (host.terrain[c] - sea).max(0.0) * 0.866025403784 * mean * mean
+        })
+        .sum();
     if let Some(err) = block_on(error_scope.pop()) {
         panic!("erosion shader: {err}");
     }
@@ -363,6 +372,7 @@ impl TerrainCopy {
             steps: 0,
             fill_left: 0,
             fill_total: 0,
+            start_land_volume: 0.0,
             read_slot: 0,
             readback,
             sea_level,
