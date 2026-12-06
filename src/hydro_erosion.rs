@@ -13,7 +13,8 @@ const COPY_WORKGROUP: u32 = 64;
 const MAX_GROUPS_X: u32 = 65535;
 // uplift per step at the top start cell (world height 500), a quarter of f87f70b's 12.5 like K_DT;;
 // f87f70b's slope cap per chord at world height 1, ws 1
-const TOP_UPLIFT: f32 = 3.125;
+// 0: no uplift, the noise relief is all the rock there is
+const TOP_UPLIFT: f32 = 0.0;
 const SLOPE_CAP: f32 = 28.87;
 // steps between ledger copies for the HUD
 const LEDGER_EVERY: u32 = 30;

@@ -5,7 +5,7 @@
 // erode: a = cell area + the neighbours' a times their weight toward this cell (drainage moves one ring per step)
 //   h' = (h + u + f * hr) / (1 + f), f = K_DT * sqrt(a) / cr, hr and cr the weighted receiver height and chord (stream power
 //   m 1/2 n 1, implicit in the cell, receivers from the step start, f87f70b's K_DT and uplift / 4), clamped to sea level, the
-//   receivers less the slope cap and the uplifted height;; only on start land still land;; eroded volume goes to carry
+//   receivers less the slope cap and the uplifted height;; on every land cell;; eroded volume goes to carry
 // sediment: the load (a volume) moves one ring per step along the weights with the eroded volume added where it was eroded
 //   land keeps none of it (deposition is G = 0 for now) unless the cell has no lower neighbour, where it fills up to 1e-3
 //   above the lowest neighbour;; sea beds fill up to 1 below sea level, a sea pit only to its spill, and nothing is exported
@@ -121,7 +121,7 @@ fn erode(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) 
     out.water = select(0.0, area + inflow, land);
     let lifted = out.terrain + out.uplift;
     var eroded = lifted;
-    if (out.uplift > 0.0 && land && recv.z > 0.0) {
+    if (land && recv.z > 0.0) {
         let f = K_DT * sqrt(max(out.water, area)) / recv.y;
         eroded = min(max(min((lifted + f * recv.x) / (1.0 + f), recv.x + levels.slope_cap * recv.y), sea), lifted);
     }
