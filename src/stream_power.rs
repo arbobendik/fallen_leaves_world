@@ -11,8 +11,9 @@ const K_DT: f32 = 0.375;
 const UPLIFT_PER_ITER: f32 = 12.5;
 // tan 30 deg * 500 m chord / 10 m per height unit at ws 500 and world_height 500
 const SLOPE_CAP: f32 = 28.87;
-// the prototype settles within about 100 iterations
+// the prototype settles within about 100 iterations;; the pass ends earlier once at most SETTLED_SHARE of land moved more than 1 unit in a step
 pub const STREAM_POWER_ITERS: usize = 100;
+const SETTLED_SHARE: f32 = 0.01;
 // receivers settle early: reroute every iteration for the first 10, then every 10th
 const REROUTE_ALWAYS: usize = 10;
 const REROUTE_EVERY: usize = 10;
@@ -39,6 +40,8 @@ pub struct StreamPower {
     // higher receiver);; sediment still in transit after the last step;; the start's above-sea land volume (mean-cell areas) as their unit
     pub ledger: [f64; 4],
     pub in_transit: f64,
+    // share of land cells whose height changed by more than 1 unit in the last step
+    pub moving: f32,
     pub land_volume: f64,
     pub iter: usize,
 }
@@ -65,13 +68,14 @@ impl StreamPower {
             exported: 0.0,
             ledger: [0.0; 4],
             in_transit: 0.0,
+            moving: 1.0,
             land_volume: terrain.iter().map(|&h| (h - sea_level).max(0.0) as f64 * HEX_AREA as f64).sum(),
             iter: 0,
         }
     }
 
     pub fn done(&self) -> bool {
-        self.iter >= STREAM_POWER_ITERS
+        self.iter >= STREAM_POWER_ITERS || self.moving <= SETTLED_SHARE
     }
 
     pub fn step(
@@ -145,6 +149,7 @@ impl StreamPower {
             (HEX_AREA * mean * mean) as f64
         };
         let sediment = &mut self.sediment;
+        let mut moved = 0.0f32;
         for &c in order.iter() {
             let edge = c * 6 + recv_slot[c] as usize;
             let chord = pipe_length[edge];
@@ -152,7 +157,9 @@ impl StreamPower {
             let f = K_DT * (HEX_AREA * area[c]).sqrt() / chord;
             let lifted = (terrain[c] + uplift[c] + f * receiver) / (1.0 + f);
             let before = terrain[c] + uplift[c];
+            let old = terrain[c];
             terrain[c] = lifted.min(receiver + slope_cap * chord).max(sea_level);
+            moved += f32::from(u8::from((terrain[c] - old).abs() > 1.0));
             sediment[c] += (before - terrain[c]).max(0.0) as f64 * cell_area(c);
             self.ledger[0] += uplift[c] as f64 * cell_area(c);
             self.ledger[1] += (before - terrain[c]).max(0.0) as f64 * cell_area(c);
@@ -183,6 +190,7 @@ impl StreamPower {
             }
         }
         self.in_transit = sediment.iter().sum();
+        self.moving = moved / order.len() as f32;
         self.iter += 1;
     }
 }

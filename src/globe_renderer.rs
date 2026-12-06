@@ -7,7 +7,6 @@ use kiss3d::resource::vertex_index::VertexIndex;
 use crate::erosion_view::ErosionDraw;
 use crate::helpers;
 use crate::hydro_erosion;
-use crate::stream_power::STREAM_POWER_ITERS;
 use crate::worldgen_pipeline::HexWorldPipelineRenderStruct;
 
 const HEIGHT_RAMP_TEX: &str = "hex_height_ramp";
@@ -797,7 +796,8 @@ pub async fn render_hex_pipeline(pipeline: &HexWorldPipelineRenderStruct) {
         let steps = if erosion.stream.done() {
             format!("steps {}  {mode}", erosion.terrain_copy.steps)
         } else {
-            format!("stream power {}/{STREAM_POWER_ITERS}  {mode}", erosion.stream.iter)
+            let moving = 100.0 * erosion.stream.moving;
+            format!("stream power {}  moving {moving:.1}%  {mode}", erosion.stream.iter)
         };
         window.draw_text(&steps, Vec2::new(16.0, 16.0), HOVER_TEXT_SCALE, &font, WHITE);
         // cumulative, in land volumes: closure = eroded - deposited - exported - still in transit
