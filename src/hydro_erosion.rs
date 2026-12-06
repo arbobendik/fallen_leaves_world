@@ -18,6 +18,9 @@ const TOP_UPLIFT: f32 = 0.0;
 // lake surface passes per step (one ring each);; start-up runs 2 ws passes, a basin being at most about ws rings across
 const SURFACE_PASSES: u32 = 8;
 const SLOPE_CAP: f32 = 28.87;
+// calibration from worker 2's oracle pictures: critical stream power sqrt(a) * s, a in mean chord^2 and s per chord;;
+// ws-independent because the same ground has s per chord ~ chord and sqrt(a) ~ 1 / chord
+const THETA_C: f32 = 22.0;
 // steps between ledger copies for the HUD
 const LEDGER_EVERY: u32 = 30;
 const STREAM_EROSION_WGSL: &str = include_str!("shaders/stream_erosion.wgsl");
@@ -146,7 +149,7 @@ pub fn create_erosion_buffers(pipeline: &HexWorldPipelineRenderStruct) -> Erosio
             pipeline.water_lvl as f32,
             SLOPE_CAP * pipeline.world_height / pipeline.ws as f32,
             host.uplift.iter().cloned().fold(0.0, f32::max),
-            critical_power(&host, pipeline.water_lvl as f32),
+            THETA_C,
         ],
     );
     let mut buffers = ErosionBuffers {
@@ -624,25 +627,6 @@ fn pod_bytes<T: Copy>(values: &[T]) -> &[u8] {
     unsafe {
         std::slice::from_raw_parts(values.as_ptr().cast::<u8>(), std::mem::size_of_val(values))
     }
-}
-
-// calibration (worker 2's oracle, ws 300 14.47): a third of the critical stream power at which the median start
-// lowland (land under sea + 20) is graded for 100 cells of drainage;; its slope is the p = 4 weighted downhill slope
-fn critical_power(host: &ErosionHost, sea: f32) -> f32 {
-    let h = &host.terrain;
-    let mut slopes: Vec<f32> = (0..h.len())
-        .filter(|&c| h[c] > sea && h[c] < sea + 20.0)
-        .map(|c| {
-            let drops = (0..host.neighbor_cnt[c] as usize).map(|k| {
-                let nb = host.neighbor_ids[c * 6 + k] as usize;
-                ((h[c] - h[nb].max(sea)) / host.pipe_length[c * 6 + k]).max(0.0)
-            });
-            let (s5, s4) = drops.fold((0.0, 0.0), |(a, b), s| (a + s.powi(5), b + s.powi(4)));
-            if s4 > 0.0 { s5 / s4 } else { 0.0 }
-        })
-        .collect();
-    slopes.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    slopes.get(slopes.len() / 2).copied().unwrap_or(0.0) * (100.0f32 * 0.866).sqrt() / 3.0
 }
 
 fn build_erosion_host(pipeline: &HexWorldPipelineRenderStruct) -> ErosionHost {
