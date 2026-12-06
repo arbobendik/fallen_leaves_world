@@ -791,7 +791,10 @@ pub async fn render_hex_pipeline(pipeline: &HexWorldPipelineRenderStruct) {
                     *view.borrow_mut() = open_view(&mut scene, render_mode, pipeline, &height_material);
                 }
                 WindowEvent::Key(Key::E, Action::Press, _) => erode = !erode,
-                WindowEvent::Key(Key::Space, Action::Press, _) => erosion.terrain_copy.step(),
+                // steps start once the start-up lake fill is done
+                WindowEvent::Key(Key::Space, Action::Press, _) if erosion.terrain_copy.fill_left == 0 => {
+                    erosion.terrain_copy.step()
+                }
                 WindowEvent::Key(Key::H, Action::Press, _) => draw.toggle_source(),
                 _ => {}
             }

@@ -79,7 +79,7 @@ pub struct TerrainCopy {
     pub cell_count: u32,
     pub cells: [wgpu::Buffer; 2],
     pub steps: u32,
-    // start-up lake fill passes still to run and in all;; steps wait until none are left
+    // start-up lake fill passes still to run and in all;; callers run fill_start to the end before step
     pub fill_left: u32,
     pub fill_total: u32,
     read_slot: usize,
@@ -417,9 +417,6 @@ impl TerrainCopy {
     }
 
     pub fn step(&mut self) {
-        if self.fill_left > 0 {
-            return;
-        }
         let context = Context::get();
         let mut encoder = context
             .device
