@@ -800,6 +800,14 @@ pub async fn render_hex_pipeline(pipeline: &HexWorldPipelineRenderStruct) {
             format!("stream power {}/{STREAM_POWER_ITERS}  {mode}", erosion.stream.iter)
         };
         window.draw_text(&steps, Vec2::new(16.0, 16.0), HOVER_TEXT_SCALE, &font, WHITE);
+        // cumulative, in land volumes: closure = eroded - deposited - exported - still in transit
+        let (sp, unit) = (&erosion.stream, erosion.stream.land_volume);
+        let transit: f64 = sp.sediment.iter().sum();
+        let ledger = format!(
+            "uplift in {:.2}  eroded {:.2}  deposited at sea {:.2}  exported {:.2}  closure {:+.1e}",
+            sp.ledger[0] / unit, sp.ledger[1] / unit, sp.ledger[2] / unit, sp.exported / unit, (sp.ledger[1] - sp.ledger[2] - sp.exported - transit) / unit
+        );
+        window.draw_text(&ledger, Vec2::new(16.0, 56.0), HOVER_TEXT_SCALE * 0.5, &font, WHITE);
         if let Some(cell) = view.borrow().hover_cell {
             let rot = view.borrow().rig.rotation();
             let boundary = hex_boundary(pipeline, cell, rot);

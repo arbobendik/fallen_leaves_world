@@ -34,6 +34,9 @@ pub struct StreamPower {
     // sea cells sediment reaches, shallow to deep, each draining to its lowest sea neighbour below it (recv_slot);; basin floors u32::MAX
     sea_order: Vec<usize>,
     pub exported: f64,
+    // cumulative uplift in, eroded, deposited at sea;; the start's above-sea land volume (mean-cell areas) as their unit
+    pub ledger: [f64; 3],
+    pub land_volume: f64,
     pub iter: usize,
 }
 
@@ -56,6 +59,8 @@ impl StreamPower {
             sediment: vec![0.0; n],
             sea_order: Vec::with_capacity(n),
             exported: 0.0,
+            ledger: [0.0; 3],
+            land_volume: terrain.iter().map(|&h| (h - sea_level).max(0.0) as f64 * HEX_AREA as f64).sum(),
             iter: 0,
         }
     }
@@ -141,6 +146,8 @@ impl StreamPower {
             let before = terrain[c] + uplift[c];
             terrain[c] = lifted.min(receiver + slope_cap * chord).max(sea_level);
             sediment[c] += (before - terrain[c]).max(0.0) as f64 * cell_area(c);
+            self.ledger[0] += uplift[c] as f64 * cell_area(c);
+            self.ledger[1] += (before - terrain[c]).max(0.0) as f64 * cell_area(c);
         }
         // summits to coast, then sea cells shallow to deep: each cell hands its load to its receiver;; a sea cell first fills its bed up to
         // SHELF_DEPTH below sea level;; a basin floor exports what it cannot hold (the ocean here cannot take what uplift feeds in)
@@ -151,6 +158,7 @@ impl StreamPower {
         for &c in self.sea_order.iter() {
             let fill = (sediment[c] / cell_area(c)).min((sea_level - SHELF_DEPTH - terrain[c]).max(0.0) as f64);
             terrain[c] += fill as f32;
+            self.ledger[2] += fill * cell_area(c);
             let rest = std::mem::take(&mut sediment[c]) - fill * cell_area(c);
             match recv_slot[c] {
                 u32::MAX => self.exported += rest,
