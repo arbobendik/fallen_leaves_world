@@ -105,6 +105,8 @@ struct VertexOutput {
     @location(2) world_pos: vec3<f32>,
     @location(3) vert_color: vec4<f32>,
     @location(4) view_pos: vec3<f32>,
+    // deposit colour and its weight over the ramp
+    @location(5) deposit: vec4<f32>,
 }
 
 // pbr brdf
@@ -230,6 +232,18 @@ fn vertex_lift(position: vec3<f32>, tex_coord: vec2<f32>) -> f32 {
 const RIVER_AREA: f32 = 10.0;
 const LOAD_FULL: f32 = 2.0;
 
+// display of the bed rise since the start (cell terrain less the noise): land deposits turn pale sand at
+// DEPOSIT_LAND height units, a silting sea floor pale turquoise at DEPOSIT_SEA;; erosion keeps the ramp
+const DEPOSIT_LAND: f32 = 5.0;
+const DEPOSIT_SEA: f32 = 30.0;
+
+fn deposit_tint(cell: u32, terrain: f32) -> vec4<f32> {
+    let rise = terrain - noise_terrain[cell];
+    let land = terrain > frame.water_frac * frame.world_height;
+    let weight = clamp(rise / select(DEPOSIT_SEA, DEPOSIT_LAND, land), 0.0, 1.0);
+    return vec4<f32>(select(vec3<f32>(0.55, 0.85, 0.85), vec3<f32>(0.9, 0.82, 0.6), land), weight);
+}
+
 fn flow_tint(cell: Cell) -> vec3<f32> {
     let river = clamp(log(max(cell.water, 1.0) / RIVER_AREA) / log(100.0), 0.0, 1.0);
     let load = clamp(cell.sediment / (0.866 * LOAD_FULL), 0.0, 1.0);
@@ -265,12 +279,16 @@ fn vs_main(vertex: VertexInput) -> VertexOutput {
     }
     out.tex_coord = vec2<f32>(height_u, 0.5);
     out.vert_color = vec4<f32>(1.0, 1.0, 1.0, 1.0);
-    if (frame.show_erosion != 0u && cell < arrayLength(&cells_a) && height_u >= frame.water_frac) {
+    out.deposit = vec4<f32>(0.0);
+    if (frame.show_erosion != 0u && cell < arrayLength(&cells_a)) {
         var latest = cells_a[cell];
         if (frame.latest_slot == 1u) {
             latest = cells_b[cell];
         }
-        out.vert_color = vec4<f32>(flow_tint(latest), 1.0);
+        out.deposit = deposit_tint(cell, latest.terrain);
+        if (height_u >= frame.water_frac) {
+            out.vert_color = vec4<f32>(flow_tint(latest), 1.0);
+        }
     }
 
     return out;
@@ -298,7 +316,7 @@ fn height_ramp(height_u: f32) -> vec3<f32> {
 // frag shader 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let ramp = height_ramp(in.tex_coord.x);
+    let ramp = mix(height_ramp(in.tex_coord.x), in.deposit.rgb, in.deposit.a);
     let base_color = in.vert_color * object.color;
     let albedo = ramp * base_color.rgb;
     let albedo_tex = vec4<f32>(ramp, base_color.a);
