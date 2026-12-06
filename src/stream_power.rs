@@ -35,8 +35,10 @@ pub struct StreamPower {
     sea_order: Vec<usize>,
     rank: Vec<u32>,
     pub exported: f64,
-    // cumulative uplift in, eroded, deposited at sea;; the start's above-sea land volume (mean-cell areas) as their unit
-    pub ledger: [f64; 3],
+    // cumulative uplift in, eroded, deposited at sea, pit lift (rock the implicit update adds where a cell rises above h + uplift toward a
+    // higher receiver);; sediment still in transit after the last step;; the start's above-sea land volume (mean-cell areas) as their unit
+    pub ledger: [f64; 4],
+    pub in_transit: f64,
     pub land_volume: f64,
     pub iter: usize,
 }
@@ -61,7 +63,8 @@ impl StreamPower {
             sea_order: Vec::with_capacity(n),
             rank: vec![u32::MAX; n],
             exported: 0.0,
-            ledger: [0.0; 3],
+            ledger: [0.0; 4],
+            in_transit: 0.0,
             land_volume: terrain.iter().map(|&h| (h - sea_level).max(0.0) as f64 * HEX_AREA as f64).sum(),
             iter: 0,
         }
@@ -153,6 +156,7 @@ impl StreamPower {
             sediment[c] += (before - terrain[c]).max(0.0) as f64 * cell_area(c);
             self.ledger[0] += uplift[c] as f64 * cell_area(c);
             self.ledger[1] += (before - terrain[c]).max(0.0) as f64 * cell_area(c);
+            self.ledger[3] += (terrain[c] - before).max(0.0) as f64 * cell_area(c);
         }
         // summits to coast, then sea cells outward from the coast: a land cell hands its load to its receiver;; a sea cell fills its bed up to
         // SHELF_DEPTH below sea level and spills the rest seaward over neighbours whose bed is not higher, by bed drop, flats evenly
@@ -178,6 +182,7 @@ impl StreamPower {
                 sediment[nb as usize] += rest * weight(nb) / total;
             }
         }
+        self.in_transit = sediment.iter().sum();
         self.iter += 1;
     }
 }
