@@ -31,8 +31,9 @@ pub struct StreamPower {
     area: Vec<f32>,
     // eroded volume in transit down the receiver tree, in height units times mean chords squared
     pub sediment: Vec<f64>,
-    // sea cells sediment reaches, shallow to deep, each draining to its lowest sea neighbour below it (recv_slot);; basin floors u32::MAX
+    // sea cells sediment can reach from the coast over beds that never rise, in breadth-first order from the coast (rank)
     sea_order: Vec<usize>,
+    rank: Vec<u32>,
     pub exported: f64,
     // cumulative uplift in, eroded, deposited at sea;; the start's above-sea land volume (mean-cell areas) as their unit
     pub ledger: [f64; 3],
@@ -58,6 +59,7 @@ impl StreamPower {
             area: vec![1.0f32; n],
             sediment: vec![0.0; n],
             sea_order: Vec::with_capacity(n),
+            rank: vec![u32::MAX; n],
             exported: 0.0,
             ledger: [0.0; 3],
             land_volume: terrain.iter().map(|&h| (h - sea_level).max(0.0) as f64 * HEX_AREA as f64).sum(),
@@ -105,23 +107,26 @@ impl StreamPower {
                     }
                 }
             }
-            let mut reached = vec![false; n];
-            self.sea_order.clear();
-            for &l in order.iter() {
-                let mut c = neighbor_ids[l * 6 + recv_slot[l] as usize] as usize;
-                while sea[c] && !reached[c] {
-                    reached[c] = true;
-                    self.sea_order.push(c);
-                    let lowest = (0..6).filter(|&s| neighbor_ids[c * 6 + s] >= 0 && sea[neighbor_ids[c * 6 + s] as usize])
-                        .min_by(|&a, &b| terrain[neighbor_ids[c * 6 + a] as usize].total_cmp(&terrain[neighbor_ids[c * 6 + b] as usize]));
-                    recv_slot[c] = lowest.filter(|&s| terrain[neighbor_ids[c * 6 + s] as usize] < terrain[c]).map_or(u32::MAX, |s| s as u32);
-                    if recv_slot[c] == u32::MAX {
-                        break;
-                    }
-                    c = neighbor_ids[c * 6 + recv_slot[c] as usize] as usize;
+            let (sea_order, rank) = (&mut self.sea_order, &mut self.rank);
+            sea_order.iter().for_each(|&c| rank[c] = u32::MAX);
+            sea_order.clear();
+            for c in order.iter().map(|&l| neighbor_ids[l * 6 + recv_slot[l] as usize] as usize).filter(|&c| sea[c]) {
+                if rank[c] == u32::MAX {
+                    rank[c] = sea_order.len() as u32;
+                    sea_order.push(c);
                 }
             }
-            self.sea_order.sort_by(|&a, &b| terrain[b].total_cmp(&terrain[a]));
+            let mut k = 0;
+            while k < sea_order.len() {
+                let c = sea_order[k];
+                for nb in (0..6).map(|s| neighbor_ids[c * 6 + s]).filter(|&nb| nb >= 0 && sea[nb as usize] && terrain[nb as usize] <= terrain[c]) {
+                    if rank[nb as usize] == u32::MAX {
+                        rank[nb as usize] = sea_order.len() as u32;
+                        sea_order.push(nb as usize);
+                    }
+                }
+                k += 1;
+            }
             area.iter_mut().for_each(|a| *a = 1.0);
             for &c in order.iter().rev() {
                 let r = neighbor_ids[c * 6 + recv_slot[c] as usize] as usize;
@@ -149,8 +154,10 @@ impl StreamPower {
             self.ledger[0] += uplift[c] as f64 * cell_area(c);
             self.ledger[1] += (before - terrain[c]).max(0.0) as f64 * cell_area(c);
         }
-        // summits to coast, then sea cells shallow to deep: each cell hands its load to its receiver;; a sea cell first fills its bed up to
-        // SHELF_DEPTH below sea level;; a basin floor exports what it cannot hold (the ocean here cannot take what uplift feeds in)
+        // summits to coast, then sea cells outward from the coast: a land cell hands its load to its receiver;; a sea cell fills its bed up to
+        // SHELF_DEPTH below sea level and spills the rest seaward over neighbours whose bed is not higher, by bed drop, flats evenly
+        // (a geometric spill, not a transport law);; a cell with nowhere to spill exports what it cannot hold (the ocean cannot take what uplift feeds in)
+        let rank = &self.rank;
         for &c in order.iter().rev() {
             let r = neighbor_ids[c * 6 + recv_slot[c] as usize] as usize;
             sediment[r] += std::mem::take(&mut sediment[c]);
@@ -160,9 +167,15 @@ impl StreamPower {
             terrain[c] += fill as f32;
             self.ledger[2] += fill * cell_area(c);
             let rest = std::mem::take(&mut sediment[c]) - fill * cell_area(c);
-            match recv_slot[c] {
-                u32::MAX => self.exported += rest,
-                s => sediment[neighbor_ids[c * 6 + s as usize] as usize] += rest,
+            let seaward = (0..6).map(|s| neighbor_ids[c * 6 + s])
+                .filter(|&nb| nb >= 0 && rank[nb as usize] != u32::MAX && rank[nb as usize] > rank[c] && terrain[nb as usize] <= terrain[c]);
+            let weight = |nb: i32| (terrain[c] - terrain[nb as usize]) as f64 + 1e-3;
+            let total: f64 = seaward.clone().map(weight).sum();
+            if total == 0.0 {
+                self.exported += rest;
+            }
+            for nb in seaward.filter(|_| total > 0.0) {
+                sediment[nb as usize] += rest * weight(nb) / total;
             }
         }
         self.iter += 1;
