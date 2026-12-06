@@ -9,7 +9,7 @@ const MISSING_SLOT: u32 = u32::MAX;
 const COPY_WORKGROUP: u32 = 64;
 // wgpu's default max_compute_workgroups_per_dimension
 const MAX_GROUPS_X: u32 = 65535;
-const COPY_TERRAIN_WGSL: &str = include_str!("shaders/copy_terrain.wgsl");
+const STREAM_EROSION_WGSL: &str = include_str!("shaders/stream_erosion.wgsl");
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -40,8 +40,7 @@ pub struct ErosionBuffers {
 }
 
 pub struct TerrainCopy {
-    pub pipeline: wgpu::ComputePipeline,
-    pub gather: wgpu::ComputePipeline,
+    pub weights: wgpu::ComputePipeline,
     pub bind_groups: [wgpu::BindGroup; 2],
     pub cell_count: u32,
     pub cells: [wgpu::Buffer; 2],
@@ -154,7 +153,7 @@ impl TerrainCopy {
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("erosion_step"),
-            source: wgpu::ShaderSource::Wgsl(COPY_TERRAIN_WGSL.into()),
+            source: wgpu::ShaderSource::Wgsl(STREAM_EROSION_WGSL.into()),
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("erosion_step"),
@@ -164,7 +163,7 @@ impl TerrainCopy {
             // 3 -> pipe lengths
             // 4 -> reverse slots
             // 5 -> sea level
-            // 6 -> sediment leaving each cell, gathered by the second pass
+            // 6 -> per cell scratch between passes
             entries: &[
                 storage_entry(0, true),
                 storage_entry(1, false),
@@ -180,22 +179,17 @@ impl TerrainCopy {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("erosion_step"),
-            layout: Some(&pipeline_layout),
-            module: &shader,
-            entry_point: Some("erosion_step"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
-        let gather = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("gather_sediment"),
-            layout: Some(&pipeline_layout),
-            module: &shader,
-            entry_point: Some("gather_sediment"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        let entry = |name: &str| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(name),
+                layout: Some(&pipeline_layout),
+                module: &shader,
+                entry_point: Some(name),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let weights = entry("weights");
         let carry = upload(
             device,
             "erosion_sediment_carry",
@@ -252,8 +246,7 @@ impl TerrainCopy {
             mapped_at_creation: false,
         });
         Self {
-            pipeline,
-            gather,
+            weights,
             bind_groups: groups,
             cell_count,
             cells,
@@ -320,10 +313,8 @@ impl TerrainCopy {
         // rows of at most MAX_GROUPS_X workgroups;; the shader rebuilds the cell index from both axes
         let groups = self.cell_count.div_ceil(COPY_WORKGROUP);
         let rows = groups.div_ceil(MAX_GROUPS_X);
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(&self.weights);
         pass.set_bind_group(0, &self.bind_groups[read_slot], &[]);
-        pass.dispatch_workgroups(groups.div_ceil(rows), rows, 1);
-        pass.set_pipeline(&self.gather);
         pass.dispatch_workgroups(groups.div_ceil(rows), rows, 1);
     }
 }
