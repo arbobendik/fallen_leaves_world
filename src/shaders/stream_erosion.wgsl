@@ -29,7 +29,7 @@ struct Cell {
 struct Levels {
     sea_level: f32,
     slope_cap: f32,
-    _pad1: f32,
+    top_uplift: f32,
     _pad2: f32,
 }
 
@@ -42,6 +42,9 @@ struct Levels {
 @group(0) @binding(6) var<storage, read_write> carry: array<vec2<f32>>;
 @group(0) @binding(7) var<storage, read_write> partials: array<array<f32, 6>>;
 @group(0) @binding(8) var<storage, read_write> ledger: array<f32, 16>;
+// lake surface W (Planchon-Darboux 2002) in two halves, x the current one after a step's passes
+@group(0) @binding(9) var<storage, read_write> surface: array<vec2<f32>>;
+const PD_EPS: f32 = 1.0e-3;
 
 var<workgroup> sums: array<array<f32, 6>, 64>;
 
@@ -202,4 +205,49 @@ fn settle(cell: u32) -> array<f32, 6> {
     dst_cells[cell] = out;
     let e = carry[cell];
     return array<f32, 6>(e.y, e.x, select(0.0, kept, land), select(kept, 0.0, land), 0.0, out.sediment - before);
+}
+
+// lift raises W by the cell's uplift, a lake (W above the bed) by the top uplift so it never falls under a spill rising faster;;
+// fill_xy and fill_yx then move W one ring per pass between the halves: W' = max(h + u, min(W, min_nb W + PD_EPS)), W = h at sea
+@compute @workgroup_size(64)
+fn lift(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let cell = cell_index(id, groups);
+    if (cell >= arrayLength(&src_cells)) {
+        return;
+    }
+    let c = src_cells[cell];
+    let w = surface[cell].x;
+    let up = select(c.uplift, levels.top_uplift, c.uplift > 0.0 && w > c.terrain + 1.0e-4);
+    surface[cell].x = select(max(w + up, c.terrain + c.uplift), c.terrain, c.terrain <= levels.sea_level);
+}
+
+fn fill(cell: u32, from_y: bool) -> f32 {
+    let c = src_cells[cell];
+    if (c.terrain <= levels.sea_level) {
+        return c.terrain;
+    }
+    var w = select(surface[cell].x, surface[cell].y, from_y);
+    for (var slot = 0u; slot < 6u; slot++) {
+        let nb = neighbor_ids[cell * 6u + slot];
+        if (nb >= 0) {
+            w = min(w, select(surface[u32(nb)].x, surface[u32(nb)].y, from_y) + PD_EPS);
+        }
+    }
+    return max(c.terrain + c.uplift, w);
+}
+
+@compute @workgroup_size(64)
+fn fill_xy(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let cell = cell_index(id, groups);
+    if (cell < arrayLength(&src_cells)) {
+        surface[cell].y = fill(cell, false);
+    }
+}
+
+@compute @workgroup_size(64)
+fn fill_yx(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let cell = cell_index(id, groups);
+    if (cell < arrayLength(&src_cells)) {
+        surface[cell].x = fill(cell, true);
+    }
 }

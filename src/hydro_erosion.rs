@@ -15,6 +15,8 @@ const MAX_GROUPS_X: u32 = 65535;
 // f87f70b's slope cap per chord at world height 1, ws 1
 // 0: no uplift, the noise relief is all the rock there is
 const TOP_UPLIFT: f32 = 0.0;
+// lake surface passes per step (one ring each);; start-up runs 2 ws passes, a basin being at most about ws rings across
+const SURFACE_PASSES: u32 = 8;
 const SLOPE_CAP: f32 = 28.87;
 // steps between ledger copies for the HUD
 const LEDGER_EVERY: u32 = 30;
@@ -53,6 +55,10 @@ pub struct TerrainCopy {
     pub erode: wgpu::ComputePipeline,
     pub sediment: wgpu::ComputePipeline,
     pub fold: wgpu::ComputePipeline,
+    pub lift: wgpu::ComputePipeline,
+    pub fill: [wgpu::ComputePipeline; 2],
+    // lake surface W, two halves per cell (see stream_erosion.wgsl)
+    pub surface: wgpu::Buffer,
     // totals of uplift, eroded, kept on land, kept at sea, exported, transit change;; Kahan terms at 8..13
     pub ledger: wgpu::Buffer,
     // the last totals that arrived and the step they belong to;; the copy in flight
@@ -139,6 +145,7 @@ pub fn create_erosion_buffers(pipeline: &HexWorldPipelineRenderStruct) -> Erosio
         [
             pipeline.water_lvl as f32,
             SLOPE_CAP * pipeline.world_height / pipeline.ws as f32,
+            host.uplift.iter().cloned().fold(0.0, f32::max),
         ],
     );
     let mut buffers = ErosionBuffers {
@@ -160,6 +167,15 @@ pub fn create_erosion_buffers(pipeline: &HexWorldPipelineRenderStruct) -> Erosio
         .write_buffer(&buffers.terrain_copy.ledger, 0, pod_bytes(&[0.0f32; 16]));
     buffers.terrain_copy.steps = 0;
     buffers.terrain_copy.read_slot = 0;
+    // the lake surface starts at the bed at sea and above everything on land, then fills down to the spills
+    let start: Vec<f32> = host.terrain.iter().flat_map(|&h| [if h > pipeline.water_lvl as f32 { 1.0e9 } else { h }; 2]).collect();
+    context.queue.write_buffer(&buffers.terrain_copy.surface, 0, pod_bytes(&start));
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let mut pass = encoder.begin_compute_pass(&Default::default());
+    pass.set_bind_group(0, &buffers.terrain_copy.bind_groups[0], &[]);
+    buffers.terrain_copy.fill_surface(&mut pass, 2 * pipeline.ws as u32);
+    drop(pass);
+    context.queue.submit([encoder.finish()]);
     if let Some(err) = block_on(error_scope.pop()) {
         panic!("erosion shader: {err}");
     }
@@ -178,7 +194,7 @@ impl TerrainCopy {
         pipe_length: &wgpu::Buffer,
         reverse_slot: &wgpu::Buffer,
         cell_count: u32,
-        levels: [f32; 2],
+        levels: [f32; 3],
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("erosion_step"),
@@ -203,6 +219,7 @@ impl TerrainCopy {
                 storage_entry(6, false),
                 storage_entry(7, false),
                 storage_entry(8, false),
+                storage_entry(9, false),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -222,6 +239,13 @@ impl TerrainCopy {
         };
         let (weights, erode, sediment) = (entry("weights"), entry("erode"), entry("sediment"));
         let fold = entry("fold");
+        let (lift, fill) = (entry("lift"), [entry("fill_xy"), entry("fill_yx")]);
+        let surface = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("erosion_lake_surface"),
+            size: cell_count as u64 * 8,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
         let partials = vec![0.0f32; cell_count.div_ceil(COPY_WORKGROUP) as usize * 6];
         let usage = wgpu::BufferUsages::STORAGE;
         let partials = upload(device, "erosion_partials", &partials, usage);
@@ -236,7 +260,7 @@ impl TerrainCopy {
         let sea_level = upload(
             device,
             "erosion_sea_level",
-            &[levels[0], levels[1], 0.0, 0.0],
+            &[levels[0], levels[1], levels[2], 0.0],
             wgpu::BufferUsages::UNIFORM,
         );
         let bind = |src: &wgpu::Buffer, dst: &wgpu::Buffer| {
@@ -280,6 +304,10 @@ impl TerrainCopy {
                         binding: 8,
                         resource: ledger.as_entire_binding(),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 9,
+                        resource: surface.as_entire_binding(),
+                    },
                 ],
             })
         };
@@ -301,6 +329,9 @@ impl TerrainCopy {
             erode,
             sediment,
             fold,
+            lift,
+            fill,
+            surface,
             ledger,
             ledger_seen: None,
             ledger_asked: None,
@@ -397,6 +428,16 @@ impl TerrainCopy {
         self.read_slot as u32
     }
 
+    // an even number of fill passes, x to y and back, so the surface ends in x;; the bind group is already set
+    fn fill_surface(&self, pass: &mut wgpu::ComputePass, passes: u32) {
+        let groups = self.cell_count.div_ceil(COPY_WORKGROUP);
+        let rows = groups.div_ceil(MAX_GROUPS_X);
+        for k in 0..passes.next_multiple_of(2) {
+            pass.set_pipeline(&self.fill[k as usize % 2]);
+            pass.dispatch_workgroups(groups.div_ceil(rows), rows, 1);
+        }
+    }
+
     fn dispatch(&self, encoder: &mut wgpu::CommandEncoder, read_slot: usize) {
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("stream_erosion"),
@@ -405,6 +446,10 @@ impl TerrainCopy {
         // rows of at most MAX_GROUPS_X workgroups;; the shader rebuilds the cell index from both axes
         let groups = self.cell_count.div_ceil(COPY_WORKGROUP);
         let rows = groups.div_ceil(MAX_GROUPS_X);
+        pass.set_pipeline(&self.lift);
+        pass.set_bind_group(0, &self.bind_groups[read_slot], &[]);
+        pass.dispatch_workgroups(groups.div_ceil(rows), rows, 1);
+        self.fill_surface(&mut pass, SURFACE_PASSES);
         // weights read slot r and write the other, erode reads them back into slot r, sediment writes the other again
         pass.set_pipeline(&self.weights);
         pass.set_bind_group(0, &self.bind_groups[read_slot], &[]);
