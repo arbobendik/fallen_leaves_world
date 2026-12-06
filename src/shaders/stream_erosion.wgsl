@@ -1,11 +1,14 @@
 // one thread per cell;; workgroup 64 = COPY_WORKGROUP;; same bindings as copy_terrain.wgsl
 // cell = height h, drainage area a (water slot), sediment in transit (sediment slot), uplift per step u (hardness slot), weights w[6] (flux slot)
-// a step is the passes weights (src -> dst) and erode (dst -> src), so the latest cells stay in the read slot
+// a step is the passes weights (src -> dst), erode (dst -> src) and sediment (src -> dst)
 // weights: w_i = s_i^4 / sum s_k^4 over lower neighbours, s_i = (h - h_i) / chord_i (multiple flow direction, p = 4, Schott 2023)
 // erode: a = cell area + the neighbours' a times their weight toward this cell (drainage moves one ring per step)
 //   h' = (h + u + f * hr) / (1 + f), f = K_DT * sqrt(a) / cr, hr and cr the weighted receiver height and chord (stream power
 //   m 1/2 n 1, implicit in the cell, receivers from the step start, f87f70b's K_DT and uplift), clamped to sea level, the
 //   receivers less the slope cap and the uplifted height;; only on start land still land;; eroded volume goes to carry
+// sediment: the load (a volume) moves one ring per step along the weights with the eroded volume added where it was eroded
+//   land keeps none of it (deposition is G = 0 for now) unless the cell has no lower neighbour, where it fills up to 1e-3
+//   above the lowest neighbour;; sea beds fill up to 1 below sea level and a sea bed with no lower neighbour exports the rest
 // chord 1 is the mean spacing;; cell area = sqrt(3)/2 * mean chord^2;; -1 neighbor slot is empty
 
 const K_DT: f32 = 0.375;
@@ -106,5 +109,42 @@ fn erode(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) 
     }
     out.terrain = eroded;
     carry[cell] = vec2<f32>((lifted - eroded) * area, 0.0);
+    dst_cells[cell] = out;
+}
+
+@compute @workgroup_size(64)
+fn sediment(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let cell = cell_index(id, groups);
+    if (cell >= arrayLength(&src_cells)) {
+        return;
+    }
+    var out = src_cells[cell];
+    let sea = levels.sea_level;
+    let area = cell_area(cell);
+    var load = carry[cell].x;
+    var sent = 0.0;
+    var lowest = 3.4e38;
+    for (var slot = 0u; slot < 6u; slot++) {
+        let nb = neighbor_ids[cell * 6u + slot];
+        if (nb >= 0) {
+            let other = src_cells[u32(nb)];
+            load += other.flux[reverse_slot[cell * 6u + slot]] * other.sediment;
+            sent += out.flux[slot];
+            lowest = min(lowest, other.terrain);
+        }
+    }
+    load += out.sediment * (1.0 - sent);
+    var room = 0.0;
+    if (out.terrain > sea && sent == 0.0) {
+        room = max(lowest + 1.0e-3 - out.terrain, 0.0);
+    } else if (out.terrain <= sea) {
+        room = max(sea - 1.0 - out.terrain, 0.0);
+    }
+    let raised = out.terrain + min(load, room * area) / area;
+    let kept = (raised - out.terrain) * area;
+    let exported = select(0.0, load - kept, out.terrain <= sea && sent == 0.0 && load > room * area);
+    out.terrain = raised;
+    out.sediment = load - kept - exported;
+    carry[cell] = vec2<f32>(0.0, exported);
     dst_cells[cell] = out;
 }

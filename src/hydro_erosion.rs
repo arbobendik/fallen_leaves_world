@@ -45,6 +45,7 @@ pub struct ErosionBuffers {
 pub struct TerrainCopy {
     pub weights: wgpu::ComputePipeline,
     pub erode: wgpu::ComputePipeline,
+    pub sediment: wgpu::ComputePipeline,
     pub bind_groups: [wgpu::BindGroup; 2],
     pub cell_count: u32,
     pub cells: [wgpu::Buffer; 2],
@@ -171,7 +172,7 @@ impl TerrainCopy {
             // 3 -> pipe lengths
             // 4 -> reverse slots
             // 5 -> sea level, slope cap
-            // 6 -> volume each cell eroded this step
+            // 6 -> volume each cell eroded, then volume it exported this step
             entries: &[
                 storage_entry(0, true),
                 storage_entry(1, false),
@@ -197,7 +198,7 @@ impl TerrainCopy {
                 cache: None,
             })
         };
-        let (weights, erode) = (entry("weights"), entry("erode"));
+        let (weights, erode, sediment) = (entry("weights"), entry("erode"), entry("sediment"));
         let carry = upload(
             device,
             "erosion_sediment_carry",
@@ -256,6 +257,7 @@ impl TerrainCopy {
         Self {
             weights,
             erode,
+            sediment,
             bind_groups: groups,
             cell_count,
             cells,
@@ -306,6 +308,7 @@ impl TerrainCopy {
             });
         self.dispatch(&mut encoder, self.read_slot);
         context.queue.submit([encoder.finish()]);
+        self.read_slot ^= 1;
         self.steps += 1;
     }
 
@@ -321,12 +324,15 @@ impl TerrainCopy {
         // rows of at most MAX_GROUPS_X workgroups;; the shader rebuilds the cell index from both axes
         let groups = self.cell_count.div_ceil(COPY_WORKGROUP);
         let rows = groups.div_ceil(MAX_GROUPS_X);
-        // weights read slot r and write the other;; erode reads them back into slot r, which stays the latest
+        // weights read slot r and write the other, erode reads them back into slot r, sediment writes the other again
         pass.set_pipeline(&self.weights);
         pass.set_bind_group(0, &self.bind_groups[read_slot], &[]);
         pass.dispatch_workgroups(groups.div_ceil(rows), rows, 1);
         pass.set_pipeline(&self.erode);
         pass.set_bind_group(0, &self.bind_groups[read_slot ^ 1], &[]);
+        pass.dispatch_workgroups(groups.div_ceil(rows), rows, 1);
+        pass.set_pipeline(&self.sediment);
+        pass.set_bind_group(0, &self.bind_groups[read_slot], &[]);
         pass.dispatch_workgroups(groups.div_ceil(rows), rows, 1);
     }
 }
