@@ -12,8 +12,9 @@
 // ledger: sediment sums settle's 6 values per workgroup into partials, fold adds them to the totals (Kahan, compensation 8..13)
 // chord 1 is the mean spacing;; cell area = sqrt(3)/2 * mean chord^2;; -1 neighbor slot is empty
 
-// a quarter of f87f70b's 0.375 per step: shorter steps keep the uplift plateau low and the channels off the hex axes
-const K_DT: f32 = 0.09375;
+// calibration: f87f70b's 0.375 / 64, so land holds while watched without uplift;; to be set from the oracle (run J:
+// at most 15 % of the above-sea land volume lost by step 1000)
+const K_DT: f32 = 0.005859375;
 const HEX_AREA: f32 = 0.866025403784;
 
 struct Cell {
