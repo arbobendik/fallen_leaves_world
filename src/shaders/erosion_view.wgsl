@@ -224,6 +224,19 @@ fn vertex_lift(position: vec3<f32>, tex_coord: vec2<f32>) -> f32 {
     return cell_lift(cell);
 }
 
+// display of the routed discharge and the load in transit, not a water depth: drainage area a (water slot) from
+// RIVER_AREA cells tints blue up to full at 100x that, and the transit load per cell area (sediment slot) turns the
+// river brown as it nears LOAD_FULL height units
+const RIVER_AREA: f32 = 100.0;
+const LOAD_FULL: f32 = 2.0;
+
+fn flow_tint(cell: Cell) -> vec3<f32> {
+    let river = clamp(log(max(cell.water, 1.0) / RIVER_AREA) / log(100.0), 0.0, 1.0);
+    let load = clamp(cell.sediment / (0.866 * LOAD_FULL), 0.0, 1.0);
+    let water = mix(vec3<f32>(0.25, 0.5, 1.8), vec3<f32>(1.5, 0.95, 0.5), load);
+    return mix(vec3<f32>(1.0), water, river);
+}
+
 // vert shader
 
 @vertex
@@ -252,6 +265,13 @@ fn vs_main(vertex: VertexInput) -> VertexOutput {
     }
     out.tex_coord = vec2<f32>(height_u, 0.5);
     out.vert_color = vec4<f32>(1.0, 1.0, 1.0, 1.0);
+    if (frame.show_erosion != 0u && cell < arrayLength(&cells_a) && height_u >= frame.water_frac) {
+        var latest = cells_a[cell];
+        if (frame.latest_slot == 1u) {
+            latest = cells_b[cell];
+        }
+        out.vert_color = vec4<f32>(flow_tint(latest), 1.0);
+    }
 
     return out;
 }
