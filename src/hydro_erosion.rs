@@ -23,10 +23,9 @@ const SLOPE_CAP: f32 = 28.87;
 const THETA_C: f32 = 22.0;
 // sea bed slope 1/1000 in height units per radian of chord (radius 6371 km, 20 m per height unit)
 const SHELF_SLOPE: f32 = 318.55;
-// calibration: the slope (per chord at world height 1, ws 1) at which a river just carries the load of f87f70b's
-// uplift at this step size (REF_TOP_UPLIFT at the top);; capacity = mean of that load per land cell / that slope
-const S_FULL: f32 = 17.0;
-const REF_TOP_UPLIFT: f32 = 3.125;
+// calibration: transport capacity per drainage area and unit slope at world height 1 and ws 1, set so a river keeps
+// about 18 % of the eroded load on land at ws 579 (the former S_FULL 17);; it scales with ws / world height like slopes
+const CAPACITY: f32 = 0.062158;
 // steps between ledger copies for the HUD
 const LEDGER_EVERY: u32 = 30;
 const STREAM_EROSION_WGSL: &str = include_str!("shaders/stream_erosion.wgsl");
@@ -161,7 +160,7 @@ pub fn create_erosion_buffers(pipeline: &HexWorldPipelineRenderStruct) -> Erosio
             THETA_C,
             // mean chord of the unit sphere, sqrt(4 pi / n) radians
             SHELF_SLOPE * (4.0 * std::f32::consts::PI / host.terrain.len() as f32).sqrt(),
-            capacity(&host, pipeline),
+            CAPACITY * pipeline.ws as f32 / pipeline.world_height,
         ],
     );
     let mut buffers = ErosionBuffers {
@@ -664,15 +663,6 @@ fn pod_bytes<T: Copy>(values: &[T]) -> &[u8] {
     unsafe {
         std::slice::from_raw_parts(values.as_ptr().cast::<u8>(), std::mem::size_of_val(values))
     }
-}
-
-// the mean reference uplift load per land cell area and step over the full-capacity slope at this ws
-fn capacity(host: &ErosionHost, pipeline: &HexWorldPipelineRenderStruct) -> f32 {
-    let sea = pipeline.water_lvl as f32;
-    let top = host.terrain.iter().cloned().fold(sea, f32::max);
-    let land: Vec<f32> = host.terrain.iter().filter(|h| **h > sea).map(|h| (h - sea) / (top - sea)).collect();
-    let load = REF_TOP_UPLIFT * pipeline.world_height / 500.0 * land.iter().sum::<f32>() / land.len() as f32;
-    load / (S_FULL * pipeline.world_height / pipeline.ws as f32)
 }
 
 fn build_erosion_host(pipeline: &HexWorldPipelineRenderStruct) -> ErosionHost {
