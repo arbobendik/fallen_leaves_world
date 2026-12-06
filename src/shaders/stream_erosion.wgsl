@@ -1,7 +1,15 @@
 // one thread per cell;; workgroup 64 = COPY_WORKGROUP;; same bindings as copy_terrain.wgsl
 // cell = height h, drainage area a (water slot), sediment in transit (sediment slot), uplift per step u (hardness slot), weights w[6] (flux slot)
+// a step is the passes weights (src -> dst) and erode (dst -> src), so the latest cells stay in the read slot
 // weights: w_i = s_i^4 / sum s_k^4 over lower neighbours, s_i = (h - h_i) / chord_i (multiple flow direction, p = 4, Schott 2023)
-// chord 1 is the mean spacing;; -1 neighbor slot is empty
+// erode: a = cell area + the neighbours' a times their weight toward this cell (drainage moves one ring per step)
+//   h' = (h + u + f * hr) / (1 + f), f = K_DT * sqrt(a) / cr, hr and cr the weighted receiver height and chord (stream power
+//   m 1/2 n 1, implicit in the cell, receivers from the step start, f87f70b's K_DT and uplift), clamped to sea level, the
+//   receivers less the slope cap and the uplifted height;; only on start land still land;; eroded volume goes to carry
+// chord 1 is the mean spacing;; cell area = sqrt(3)/2 * mean chord^2;; -1 neighbor slot is empty
+
+const K_DT: f32 = 0.375;
+const HEX_AREA: f32 = 0.866025403784;
 
 struct Cell {
     terrain: f32,
@@ -11,9 +19,10 @@ struct Cell {
     flux: array<f32, 6>,
 }
 
+// sea level;; slope cap in height per chord
 struct Levels {
     sea_level: f32,
-    _pad0: f32,
+    slope_cap: f32,
     _pad1: f32,
     _pad2: f32,
 }
@@ -28,6 +37,17 @@ struct Levels {
 
 fn cell_index(id: vec3<u32>, groups: vec3<u32>) -> u32 {
     return id.x + id.y * groups.x * 64u;
+}
+
+fn cell_area(cell: u32) -> f32 {
+    var chords = vec2<f32>(0.0);
+    for (var slot = 0u; slot < 6u; slot++) {
+        if (neighbor_ids[cell * 6u + slot] >= 0) {
+            chords += vec2<f32>(pipe_length[cell * 6u + slot], 1.0);
+        }
+    }
+    let mean = chords.x / chords.y;
+    return HEX_AREA * mean * mean;
 }
 
 @compute @workgroup_size(64)
@@ -52,5 +72,39 @@ fn weights(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups
     for (var slot = 0u; slot < 6u; slot++) {
         out.flux[slot] = select(0.0, out.flux[slot] / sum, sum > 0.0);
     }
+    dst_cells[cell] = out;
+}
+
+@compute @workgroup_size(64)
+fn erode(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let cell = cell_index(id, groups);
+    if (cell >= arrayLength(&src_cells)) {
+        return;
+    }
+    var out = src_cells[cell];
+    let sea = levels.sea_level;
+    let land = out.terrain > sea;
+    let area = cell_area(cell);
+    var inflow = 0.0;
+    // weighted receiver height, weighted receiver chord, weight sum
+    var recv = vec3<f32>(0.0);
+    for (var slot = 0u; slot < 6u; slot++) {
+        let nb = neighbor_ids[cell * 6u + slot];
+        if (nb >= 0) {
+            let other = src_cells[u32(nb)];
+            inflow += other.flux[reverse_slot[cell * 6u + slot]] * other.water;
+            let w = out.flux[slot];
+            recv += select(vec3<f32>(0.0), w * vec3<f32>(max(other.terrain, sea), pipe_length[cell * 6u + slot], 1.0), w > 0.0);
+        }
+    }
+    out.water = select(0.0, area + inflow, land);
+    let lifted = out.terrain + out.hardness;
+    var eroded = lifted;
+    if (out.hardness > 0.0 && land && recv.z > 0.0) {
+        let f = K_DT * sqrt(max(out.water, area)) / recv.y;
+        eroded = min(max(min((lifted + f * recv.x) / (1.0 + f), recv.x + levels.slope_cap * recv.y), sea), lifted);
+    }
+    out.terrain = eroded;
+    carry[cell] = vec2<f32>((lifted - eroded) * area, 0.0);
     dst_cells[cell] = out;
 }
