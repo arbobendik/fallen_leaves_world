@@ -20,6 +20,8 @@ const SPIN_STEP: f32 = 0.005;
 const DIST_STEP: f32 = 1.01;
 const HOVER_EDGE_SHELL: f32 = 1.002;
 const HOVER_TEXT_SCALE: f32 = 48.0;
+// start-up lake fill passes per frame, one submit each
+const START_FILL_PER_FRAME: u32 = 16;
 
 #[derive(Default, Copy, Clone, PartialEq)]
 pub enum RenderMode {
@@ -794,7 +796,12 @@ pub async fn render_hex_pipeline(pipeline: &HexWorldPipelineRenderStruct) {
                 _ => {}
             }
         }
-        if erode {
+        // the lake surface fills over the first frames;; E and Space wait for it
+        if erosion.terrain_copy.fill_start(START_FILL_PER_FRAME) {
+            let (left, total) = (erosion.terrain_copy.fill_left, erosion.terrain_copy.fill_total);
+            let text = format!("filling lakes: {} of {total} passes", total - left);
+            window.draw_text(&text, Vec2::new(16.0, 64.0), 0.6 * HOVER_TEXT_SCALE, &font, WHITE);
+        } else if erode {
             erosion.terrain_copy.step();
         }
         draw.set_latest_slot(erosion.terrain_copy.latest_slot());

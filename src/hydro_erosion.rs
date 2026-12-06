@@ -75,6 +75,9 @@ pub struct TerrainCopy {
     pub cell_count: u32,
     pub cells: [wgpu::Buffer; 2],
     pub steps: u32,
+    // start-up lake fill passes still to run and in all;; steps wait until none are left
+    pub fill_left: u32,
+    pub fill_total: u32,
     read_slot: usize,
     readback: wgpu::Buffer,
     // kept alive for the sea-level uniform
@@ -178,12 +181,10 @@ pub fn create_erosion_buffers(pipeline: &HexWorldPipelineRenderStruct) -> Erosio
     // the lake surface starts at the bed at sea and above everything on land, then fills down to the spills
     let start: Vec<f32> = host.terrain.iter().flat_map(|&h| [if h > pipeline.water_lvl as f32 { 1.0e9 } else { h }; 2]).collect();
     context.queue.write_buffer(&buffers.terrain_copy.surface, 0, pod_bytes(&start));
-    let mut encoder = device.create_command_encoder(&Default::default());
-    let mut pass = encoder.begin_compute_pass(&Default::default());
-    pass.set_bind_group(0, &buffers.terrain_copy.bind_groups[0], &[]);
-    buffers.terrain_copy.fill_surface(&mut pass, 2 * pipeline.ws as u32);
-    drop(pass);
-    context.queue.submit([encoder.finish()]);
+    // filled over the first frames by fill_start, not in one blocking submit;; worker 2's oracle converged in 258 passes
+    // at ws 579, so ws / 2 passes
+    buffers.terrain_copy.fill_left = (pipeline.ws as u32 / 2).next_multiple_of(2);
+    buffers.terrain_copy.fill_total = buffers.terrain_copy.fill_left;
     if let Some(err) = block_on(error_scope.pop()) {
         panic!("erosion shader: {err}");
     }
@@ -349,6 +350,8 @@ impl TerrainCopy {
             cell_count,
             cells,
             steps: 0,
+            fill_left: 0,
+            fill_total: 0,
             read_slot: 0,
             readback,
             sea_level,
@@ -386,7 +389,26 @@ impl TerrainCopy {
         Some(height)
     }
 
+    // up to passes of the start-up lake fill in one submit;; true while some are left
+    pub fn fill_start(&mut self, passes: u32) -> bool {
+        let n = passes.min(self.fill_left).next_multiple_of(2).min(self.fill_left);
+        if n > 0 {
+            let context = Context::get();
+            let mut encoder = context.device.create_command_encoder(&Default::default());
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_bind_group(0, &self.bind_groups[self.read_slot], &[]);
+            self.fill_surface(&mut pass, n);
+            drop(pass);
+            context.queue.submit([encoder.finish()]);
+            self.fill_left -= n;
+        }
+        self.fill_left > 0
+    }
+
     pub fn step(&mut self) {
+        if self.fill_left > 0 {
+            return;
+        }
         let context = Context::get();
         let mut encoder = context
             .device
