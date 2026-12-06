@@ -21,6 +21,8 @@ const SLOPE_CAP: f32 = 28.87;
 // calibration from worker 2's oracle pictures: critical stream power sqrt(a) * s, a in mean chord^2 and s per chord;;
 // ws-independent because the same ground has s per chord ~ chord and sqrt(a) ~ 1 / chord
 const THETA_C: f32 = 22.0;
+// sea bed slope 1/1000 in height units per radian of chord (radius 6371 km, 20 m per height unit)
+const SHELF_SLOPE: f32 = 318.55;
 // steps between ledger copies for the HUD
 const LEDGER_EVERY: u32 = 30;
 const STREAM_EROSION_WGSL: &str = include_str!("shaders/stream_erosion.wgsl");
@@ -150,6 +152,8 @@ pub fn create_erosion_buffers(pipeline: &HexWorldPipelineRenderStruct) -> Erosio
             SLOPE_CAP * pipeline.world_height / pipeline.ws as f32,
             host.uplift.iter().cloned().fold(0.0, f32::max),
             THETA_C,
+            // mean chord of the unit sphere, sqrt(4 pi / n) radians
+            SHELF_SLOPE * (4.0 * std::f32::consts::PI / host.terrain.len() as f32).sqrt(),
         ],
     );
     let mut buffers = ErosionBuffers {
@@ -198,7 +202,7 @@ impl TerrainCopy {
         pipe_length: &wgpu::Buffer,
         reverse_slot: &wgpu::Buffer,
         cell_count: u32,
-        levels: [f32; 4],
+        levels: [f32; 5],
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("erosion_step"),

@@ -8,7 +8,8 @@
 //   receivers less the slope cap and the uplifted height;; on every land cell;; eroded volume goes to carry
 // sediment: the load (a volume) moves one ring per step along the weights with the eroded volume added where it was eroded
 //   land keeps none of it (deposition is G = 0 for now) unless the cell has no lower neighbour, where it fills up to 1e-3
-//   above the lowest neighbour;; sea beds fill up to 1 below sea level, a sea pit only to its spill, and nothing is exported
+//   above the lowest neighbour;; at sea it settles up to the shelf slope above the lowest neighbour, at most 1 below sea level
+//   except in a closed basin, and nothing is exported
 // ledger: sediment sums settle's 6 values per workgroup into partials, fold adds them to the totals (Kahan, compensation 8..13)
 // chord 1 is the mean spacing;; cell area = sqrt(3)/2 * mean chord^2;; -1 neighbor slot is empty
 
@@ -31,6 +32,8 @@ struct Levels {
     top_uplift: f32,
     // critical stream power: no detachment while sqrt(a) * s stays under it (Tucker and Bras 2000)
     theta_c: f32,
+    // sea bed slope per chord a settling load builds, 1/1000 physically
+    shelf_slope: f32,
 }
 
 @group(0) @binding(0) var<storage, read> src_cells: array<Cell>;
@@ -190,12 +193,13 @@ fn settle(cell: u32) -> array<f32, 6> {
     }
     load += out.sediment * (1.0 - sent);
     var room = 0.0;
-    if (sent == 0.0) {
-        // a pit, on land or at sea, fills to its spill;; a sea bed never above 1 under sea level
-        let spill = lowest + 1.0e-3;
-        room = max(select(spill, min(spill, sea - 1.0), out.terrain <= sea) - out.terrain, 0.0);
-    } else if (out.terrain <= sea) {
-        room = max(sea - 1.0 - out.terrain, 0.0);
+    if (out.terrain <= sea) {
+        // at sea the load settles where it arrives, up to the shelf slope above the lowest neighbour, never above 1 under sea
+        // level unless the cell sends nothing: a closed basin fills on into land
+        room = max(min(lowest + levels.shelf_slope, select(sea - 1.0, 3.4e38, sent == 0.0)) - out.terrain, 0.0);
+    } else if (sent == 0.0) {
+        // a land pit fills to its spill
+        room = max(lowest + 1.0e-3 - out.terrain, 0.0);
     }
     let raised = out.terrain + min(load, room * area) / area;
     let kept = (raised - out.terrain) * area;
