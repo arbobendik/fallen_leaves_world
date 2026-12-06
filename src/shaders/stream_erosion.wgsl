@@ -35,6 +35,8 @@ struct Levels {
     theta_c: f32,
     // sea bed slope per chord a settling load builds, 1/1000 physically
     shelf_slope: f32,
+    // transport capacity per drainage area and unit slope: a river carries capacity * a * s
+    capacity: f32,
 }
 
 @group(0) @binding(0) var<storage, read> src_cells: array<Cell>;
@@ -184,17 +186,23 @@ fn settle(cell: u32) -> array<f32, 6> {
     var load = carry[cell].x;
     var sent = 0.0;
     var lowest = 3.4e38;
+    var donor = 3.4e38;
+    var slope = 0.0;
     for (var slot = 0u; slot < 6u; slot++) {
         let nb = neighbor_ids[cell * 6u + slot];
         if (nb >= 0) {
             let other = src_cells[u32(nb)];
-            load += other.flux[reverse_slot[cell * 6u + slot]] * other.sediment;
+            let w_in = other.flux[reverse_slot[cell * 6u + slot]];
+            load += w_in * other.sediment;
             sent += out.flux[slot];
             lowest = min(lowest, other.terrain);
+            donor = select(donor, min(donor, other.terrain), w_in > 0.0);
+            slope += out.flux[slot] * max(out.terrain - other.terrain, 0.0) / pipe_length[cell * 6u + slot];
         }
     }
     load += out.sediment * (1.0 - sent);
     var room = 0.0;
+    var excess = load;
     if (out.terrain <= sea) {
         // at sea the load settles where it arrives, up to the shelf slope above the lowest neighbour, never above 1 under sea
         // level unless the cell sends nothing: a closed basin fills on into land
@@ -205,8 +213,13 @@ fn settle(cell: u32) -> array<f32, 6> {
     } else {
         // a lake (no erosion there this step) fills with sediment up to its surface
         room = select(0.0, max(surface[cell].x - out.terrain, 0.0), carry[cell].x <= 0.0);
+        if (room <= 0.0) {
+            // a river keeps the load over its capacity, up to 1e-3 under the lowest cell draining into it
+            excess = max(load - levels.capacity * max(out.water, area) * slope, 0.0);
+            room = select(0.0, max(donor - 1.0e-3 - out.terrain, 0.0), donor < 3.4e38);
+        }
     }
-    let raised = out.terrain + min(load, room * area) / area;
+    let raised = out.terrain + min(excess, room * area) / area;
     let kept = (raised - out.terrain) * area;
     let land = out.terrain > sea;
     let before = out.sediment;
