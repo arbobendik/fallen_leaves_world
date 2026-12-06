@@ -32,6 +32,8 @@ pub struct StreamPower {
     area: Vec<f32>,
     // eroded volume in transit down the receiver tree, in height units times mean chords squared
     pub sediment: Vec<f64>,
+    // each cell's area from its own chords, as the erosion shader's cell_area
+    cell_area: Vec<f64>,
     // sea cells sediment can reach from the coast over beds that never rise, in breadth-first order from the coast (rank)
     sea_order: Vec<usize>,
     rank: Vec<u32>,
@@ -47,7 +49,7 @@ pub struct StreamPower {
 }
 
 impl StreamPower {
-    pub fn new(terrain: &[f32], sea_level: f32, world_height: f32, ws: i32) -> Self {
+    pub fn new(terrain: &[f32], sea_level: f32, world_height: f32, ws: i32, pipe_length: &[f32]) -> Self {
         let n = terrain.len();
         let top = terrain.iter().cloned().fold(sea_level, f32::max);
         let lift = UPLIFT_PER_ITER * world_height / 500.0 / (top - sea_level);
@@ -63,6 +65,13 @@ impl StreamPower {
             recv_slot: vec![0u32; n],
             area: vec![1.0f32; n],
             sediment: vec![0.0; n],
+            cell_area: (0..n)
+                .map(|c| {
+                    let chords = pipe_length[c * 6..c * 6 + 6].iter().filter(|l| **l > 0.0);
+                    let mean = chords.clone().sum::<f32>() / chords.count() as f32;
+                    (HEX_AREA * mean * mean) as f64
+                })
+                .collect(),
             sea_order: Vec::with_capacity(n),
             rank: vec![u32::MAX; n],
             exported: 0.0,
@@ -142,12 +151,7 @@ impl StreamPower {
                 }
             }
         }
-        // a cell's area from its own chords, as the erosion shader's cell_area
-        let cell_area = |c: usize| {
-            let chords = pipe_length[c * 6..c * 6 + 6].iter().filter(|l| **l > 0.0);
-            let mean = chords.clone().sum::<f32>() / chords.count() as f32;
-            (HEX_AREA * mean * mean) as f64
-        };
+        let cell_area = |c: usize| self.cell_area[c];
         let sediment = &mut self.sediment;
         let mut moved = 0.0f32;
         for &c in order.iter() {
@@ -160,9 +164,10 @@ impl StreamPower {
             let old = terrain[c];
             terrain[c] = lifted.min(receiver + slope_cap * chord).max(sea_level);
             moved += f32::from(u8::from((terrain[c] - old).abs() > 1.0));
-            sediment[c] += (before - terrain[c]).max(0.0) as f64 * cell_area(c);
+            let eroded = (before - terrain[c]).max(0.0) as f64 * cell_area(c);
+            sediment[c] += eroded;
             self.ledger[0] += uplift[c] as f64 * cell_area(c);
-            self.ledger[1] += (before - terrain[c]).max(0.0) as f64 * cell_area(c);
+            self.ledger[1] += eroded;
             self.ledger[3] += (terrain[c] - before).max(0.0) as f64 * cell_area(c);
         }
         // summits to coast, then sea cells outward from the coast: a land cell hands its load to its receiver;; a sea cell fills its bed up to

@@ -120,6 +120,7 @@ pub fn create_erosion_buffers(pipeline: &HexWorldPipelineRenderStruct) -> Erosio
         pipeline.water_lvl as f32,
         pipeline.world_height,
         pipeline.ws,
+        &host.pipe_length,
     );
     let mut buffers = ErosionBuffers {
         neighbor_ids,
